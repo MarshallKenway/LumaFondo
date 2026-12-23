@@ -1,7 +1,12 @@
 package com.example.ui.screens
 
+import android.Manifest
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,21 +24,24 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AspectRatio
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.BatterySaver
 import androidx.compose.material.icons.rounded.Crop
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.OpenInFull
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.PhotoSizeSelectLarge
 import androidx.compose.material.icons.rounded.Replay
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Shuffle
+import androidx.compose.material.icons.rounded.SyncLock
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -56,6 +64,8 @@ import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.data.local.WallpaperHistoryEntity
 import com.example.data.model.RotationInterval
+import com.example.data.model.RotationTriggerMode
+import com.example.data.model.ScreenEventMode
 import com.example.data.model.ThemeMode
 import com.example.data.model.WallpaperFilterPreset
 import com.example.data.model.WallpaperScaleMode
@@ -64,6 +74,7 @@ import com.example.data.model.WallpaperTarget
 import com.example.ui.AppDataUiState
 import com.example.ui.components.EmptyStudioCard
 import com.example.ui.components.SectionHeader
+import com.example.ui.components.StatusPill
 import com.example.ui.components.formatRelativeTimestamp
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -71,6 +82,8 @@ import com.example.ui.components.formatRelativeTimestamp
 fun SettingsScreen(
     appState: AppDataUiState,
     onSetAutoRotate: (Boolean) -> Unit,
+    onSetRotationTriggerMode: (RotationTriggerMode) -> Unit,
+    onSetScreenEventMode: (ScreenEventMode) -> Unit,
     onSetRotationInterval: (Long) -> Unit,
     onSetAvoidRepeat: (Boolean) -> Unit,
     onSetAutoTimeFilter: (Boolean) -> Unit,
@@ -83,6 +96,17 @@ fun SettingsScreen(
     modifier: Modifier = Modifier
 ) {
     val s = appState.settings
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { _ ->
+        // Even if notification permission is declined, the screen lock/unlock watcher still runs
+    }
+
+    val requestNotificationsIfNeeded = {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
 
     Box(
         modifier = modifier
@@ -127,18 +151,31 @@ fun SettingsScreen(
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         SettingsToggleRow(
-                            icon = Icons.Rounded.Schedule,
+                            icon = if (s.rotationTriggerMode == RotationTriggerMode.SCREEN_LOCK_UNLOCK) {
+                                Icons.Rounded.BatterySaver
+                            } else {
+                                Icons.Rounded.Schedule
+                            },
                             title = "Rotación automática",
-                            subtitle = "Ejecuta tus reglas en segundo plano",
+                            subtitle = if (s.rotationTriggerMode == RotationTriggerMode.SCREEN_LOCK_UNLOCK) {
+                                "Ahorro de batería · solo al bloquear/desbloquear"
+                            } else {
+                                "Ejecuta tus reglas por intervalo"
+                            },
                             checked = s.autoRotateEnabled,
-                            onCheckedChange = onSetAutoRotate,
+                            onCheckedChange = { enabled ->
+                                if (enabled && s.rotationTriggerMode == RotationTriggerMode.SCREEN_LOCK_UNLOCK) {
+                                    requestNotificationsIfNeeded()
+                                }
+                                onSetAutoRotate(enabled)
+                            },
                             testTag = "auto_rotate_switch"
                         )
 
                         if (s.autoRotateEnabled) {
-                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Text(
-                                    text = "Frecuencia de cambio",
+                                    text = "Modo de activación",
                                     style = MaterialTheme.typography.labelLarge,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -146,15 +183,120 @@ fun SettingsScreen(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     verticalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
-                                    RotationInterval.entries
-                                        .filter { it != RotationInterval.MANUAL }
-                                        .forEach { interval ->
-                                            FilterChip(
-                                                selected = s.rotationIntervalMinutes == interval.minutes,
-                                                onClick = { onSetRotationInterval(interval.minutes) },
-                                                label = { Text(interval.label) }
+                                    RotationTriggerMode.entries.forEach { mode ->
+                                        val selected = s.rotationTriggerMode == mode
+                                        FilterChip(
+                                            selected = selected,
+                                            onClick = {
+                                                if (mode == RotationTriggerMode.SCREEN_LOCK_UNLOCK) {
+                                                    requestNotificationsIfNeeded()
+                                                }
+                                                onSetRotationTriggerMode(mode)
+                                            },
+                                            label = { Text(mode.label, maxLines = 1) },
+                                            leadingIcon = {
+                                                Icon(
+                                                    imageVector = if (mode == RotationTriggerMode.SCREEN_LOCK_UNLOCK) {
+                                                        Icons.Rounded.BatterySaver
+                                                    } else {
+                                                        Icons.Rounded.Schedule
+                                                    },
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                            },
+                                            modifier = Modifier.testTag("trigger_mode_chip_${mode.id}")
+                                        )
+                                    }
+                                }
+                            }
+
+                            if (s.rotationTriggerMode == RotationTriggerMode.SCREEN_LOCK_UNLOCK) {
+                                Surface(
+                                    shape = RoundedCornerShape(16.dp),
+                                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.28f),
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f))
+                                ) {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            StatusPill(
+                                                text = "Ahorro de batería",
+                                                icon = Icons.Rounded.BatterySaver,
+                                                containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                                contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                                            )
+                                            Text(
+                                                text = "Sin temporizadores ni GPS",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
                                             )
                                         }
+                                        Text(
+                                            text = "Cuándo cambiar la imagen",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                        FlowRow(
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            ScreenEventMode.entries.forEach { eventMode ->
+                                                val icon = when (eventMode) {
+                                                    ScreenEventMode.LOCK_ONLY -> Icons.Rounded.Lock
+                                                    ScreenEventMode.UNLOCK_ONLY -> Icons.Rounded.LockOpen
+                                                    ScreenEventMode.LOCK_AND_UNLOCK -> Icons.Rounded.SyncLock
+                                                }
+                                                FilterChip(
+                                                    selected = s.screenEventMode == eventMode,
+                                                    onClick = { onSetScreenEventMode(eventMode) },
+                                                    label = { Text(eventMode.label, maxLines = 1) },
+                                                    leadingIcon = {
+                                                        Icon(
+                                                            imageVector = icon,
+                                                            contentDescription = null,
+                                                            modifier = Modifier.size(16.dp)
+                                                        )
+                                                    },
+                                                    modifier = Modifier.testTag("screen_event_chip_${eventMode.id}")
+                                                )
+                                            }
+                                        }
+                                        Text(
+                                            text = s.screenEventMode.shortDesc,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                            } else {
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text(
+                                        text = "Frecuencia de cambio",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        RotationInterval.entries
+                                            .filter { it != RotationInterval.MANUAL }
+                                            .forEach { interval ->
+                                                FilterChip(
+                                                    selected = s.rotationIntervalMinutes == interval.minutes,
+                                                    onClick = { onSetRotationInterval(interval.minutes) },
+                                                    label = { Text(interval.label) }
+                                                )
+                                            }
+                                    }
                                 }
                             }
                         }

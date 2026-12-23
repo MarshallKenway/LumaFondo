@@ -264,6 +264,8 @@ private fun LumaFondoRoot(viewModel: LumaFondoViewModel) {
                         SettingsScreen(
                             appState = appState,
                             onSetAutoRotate = viewModel::setAutoRotate,
+                            onSetRotationTriggerMode = viewModel::setRotationTriggerMode,
+                            onSetScreenEventMode = viewModel::setScreenEventMode,
                             onSetRotationInterval = viewModel::setRotationInterval,
                             onSetAvoidRepeat = viewModel::setAvoidRepeat,
                             onSetAutoTimeFilter = viewModel::setAutoTimeFilter,

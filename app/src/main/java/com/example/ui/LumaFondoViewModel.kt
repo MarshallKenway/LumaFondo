@@ -13,6 +13,8 @@ import com.example.data.local.UserSettings
 import com.example.data.local.WallpaperHistoryEntity
 import com.example.data.local.WallpaperRuleEntity
 import com.example.data.model.FilterParams
+import com.example.data.model.RotationTriggerMode
+import com.example.data.model.ScreenEventMode
 import com.example.data.model.ThemeMode
 import com.example.data.model.WallpaperFilterPreset
 import com.example.data.model.WallpaperScaleMode
@@ -159,6 +161,9 @@ class LumaFondoViewModel(application: Application) : AndroidViewModel(applicatio
         )
 
     init {
+        viewModelScope.launch {
+            repository.syncSchedulerIfNeeded()
+        }
         viewModelScope.launch {
             activeFolderImages.collect { images ->
                 if (_studioState.value.selectedUri.isBlank() && images.isNotEmpty()) {
@@ -488,9 +493,34 @@ class LumaFondoViewModel(application: Application) : AndroidViewModel(applicatio
     fun setAutoRotate(enabled: Boolean) {
         viewModelScope.launch {
             repository.setAutoRotate(enabled)
+            val trigger = appState.value.settings.rotationTriggerMode
+            val message = when {
+                !enabled -> "Rotación automática pausada"
+                trigger == RotationTriggerMode.SCREEN_LOCK_UNLOCK ->
+                    "Modo ahorro activo: cambia solo al bloquear o desbloquear"
+                else -> "Rotación automática por intervalo activada"
+            }
+            _messages.tryEmit(message)
+        }
+    }
+
+    fun setRotationTriggerMode(mode: RotationTriggerMode) {
+        viewModelScope.launch {
+            repository.setRotationTriggerMode(mode)
             _messages.tryEmit(
-                if (enabled) "Rotación automática activada" else "Rotación automática pausada"
+                if (mode == RotationTriggerMode.SCREEN_LOCK_UNLOCK) {
+                    "Modo ahorro: solo al bloquear o desbloquear"
+                } else {
+                    "Modo por intervalo activado"
+                }
             )
+        }
+    }
+
+    fun setScreenEventMode(mode: ScreenEventMode) {
+        viewModelScope.launch {
+            repository.setScreenEventMode(mode)
+            _messages.tryEmit("Se cambiará: ${mode.label}")
         }
     }
 

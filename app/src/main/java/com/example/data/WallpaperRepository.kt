@@ -15,6 +15,8 @@ import com.example.data.local.WallpaperHistoryEntity
 import com.example.data.local.WallpaperRuleDao
 import com.example.data.local.WallpaperRuleEntity
 import com.example.data.model.FilterParams
+import com.example.data.model.RotationTriggerMode
+import com.example.data.model.ScreenEventMode
 import com.example.data.model.ThemeMode
 import com.example.data.model.WallpaperFilterPreset
 import com.example.data.model.WallpaperScaleMode
@@ -406,16 +408,53 @@ class WallpaperRepository(
         chosen.title
     }
 
+    suspend fun getCurrentSettings(): UserSettings = settingsStore.current()
+
+    suspend fun syncSchedulerIfNeeded() {
+        val current = settingsStore.current()
+        RotationScheduler.syncSchedule(
+            context = context,
+            enabled = current.autoRotateEnabled,
+            triggerMode = current.rotationTriggerMode,
+            intervalMinutes = current.rotationIntervalMinutes
+        )
+    }
+
     suspend fun setAutoRotate(enabled: Boolean) {
         settingsStore.setAutoRotate(enabled)
-        val interval = settingsStore.current().rotationIntervalMinutes
-        RotationScheduler.syncSchedule(context, enabled, interval)
+        val current = settingsStore.current()
+        RotationScheduler.syncSchedule(
+            context = context,
+            enabled = enabled,
+            triggerMode = current.rotationTriggerMode,
+            intervalMinutes = current.rotationIntervalMinutes
+        )
+    }
+
+    suspend fun setRotationTriggerMode(mode: RotationTriggerMode) {
+        settingsStore.setRotationTriggerMode(mode)
+        val current = settingsStore.current()
+        RotationScheduler.syncSchedule(
+            context = context,
+            enabled = current.autoRotateEnabled,
+            triggerMode = mode,
+            intervalMinutes = current.rotationIntervalMinutes
+        )
+    }
+
+    suspend fun setScreenEventMode(mode: ScreenEventMode) {
+        settingsStore.setScreenEventMode(mode)
     }
 
     suspend fun setRotationInterval(minutes: Long) {
         settingsStore.setRotationInterval(minutes)
-        val enabled = settingsStore.current().autoRotateEnabled
-        RotationScheduler.syncSchedule(context, enabled, minutes)
+        val current = settingsStore.current()
+        RotationScheduler.syncSchedule(
+            context = context,
+            enabled = current.autoRotateEnabled,
+            triggerMode = current.rotationTriggerMode,
+            intervalMinutes = minutes
+        )
     }
 
     suspend fun setAvoidRepeat(enabled: Boolean) = settingsStore.setAvoidRepeat(enabled)

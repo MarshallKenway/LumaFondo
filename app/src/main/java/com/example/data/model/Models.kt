@@ -266,3 +266,44 @@ enum class RotationInterval(val minutes: Long, val label: String) {
             entries.firstOrNull { it.minutes == minutes } ?: HOUR_1
     }
 }
+
+enum class RotationTriggerMode(val id: String, val label: String, val shortDesc: String) {
+    PERIODIC(
+        id = "periodic",
+        label = "Por intervalo",
+        shortDesc = "Cambia cada cierto tiempo"
+    ),
+    SCREEN_LOCK_UNLOCK(
+        id = "screen_lock_unlock",
+        label = "Bloqueo / desbloqueo",
+        shortDesc = "Sin temporizadores · ahorra batería"
+    );
+
+    companion object {
+        fun fromId(id: String): RotationTriggerMode =
+            entries.firstOrNull { it.id == id } ?: PERIODIC
+    }
+}
+
+enum class ScreenEventMode(val id: String, val label: String, val shortDesc: String) {
+    LOCK_ONLY(
+        id = "lock_only",
+        label = "Solo al bloquear",
+        shortDesc = "Cambia cuando se apaga la pantalla"
+    ),
+    UNLOCK_ONLY(
+        id = "unlock_only",
+        label = "Solo al desbloquear",
+        shortDesc = "Cambia al desbloquear el teléfono"
+    ),
+    LOCK_AND_UNLOCK(
+        id = "lock_and_unlock",
+        label = "Ambos",
+        shortDesc = "Cambia al bloquear y al desbloquear"
+    );
+
+    companion object {
+        fun fromId(id: String): ScreenEventMode =
+            entries.firstOrNull { it.id == id } ?: LOCK_ONLY
+    }
+}
