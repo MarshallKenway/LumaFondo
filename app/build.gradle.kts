@@ -16,8 +16,8 @@ android {
     applicationId = "com.aistudio.lumafondo.qxvknm"
     minSdk = 24
     targetSdk = 37
-    versionCode = 3
-    versionName = "3.0"
+    versionCode = 6
+    versionName = "6.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

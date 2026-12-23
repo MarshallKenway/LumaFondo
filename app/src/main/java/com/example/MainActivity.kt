@@ -236,6 +236,7 @@ private fun LumaFondoRoot(viewModel: LumaFondoViewModel) {
                             onApplyRandomSelection = viewModel::applyRandomFromActiveSelection,
                             onRescanFolder = viewModel::rescanFolder,
                             onRenameFolder = viewModel::renameFolder,
+                            onSetFolderSortOrder = viewModel::setFolderSortOrder,
                             onDeleteFolder = viewModel::deleteFolder,
                             onApplyRandomFromFolder = viewModel::applyRandomFromFolder,
                             onOpenImageInStudio = { uri, title, suggested ->
@@ -264,9 +265,9 @@ private fun LumaFondoRoot(viewModel: LumaFondoViewModel) {
                         SettingsScreen(
                             appState = appState,
                             onSetAutoRotate = viewModel::setAutoRotate,
-                            onSetRotationTriggerMode = viewModel::setRotationTriggerMode,
-                            onSetScreenEventMode = viewModel::setScreenEventMode,
                             onSetRotationInterval = viewModel::setRotationInterval,
+                            onSetOnlyWhileScreenOn = viewModel::setOnlyWhileScreenOn,
+                            onSetPowerSaverDisableGps = viewModel::setPowerSaverDisableGps,
                             onSetAvoidRepeat = viewModel::setAvoidRepeat,
                             onSetAutoTimeFilter = viewModel::setAutoTimeFilter,
                             onSetNightDim = viewModel::setNightDim,

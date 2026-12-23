@@ -13,8 +13,8 @@ import com.example.data.local.UserSettings
 import com.example.data.local.WallpaperHistoryEntity
 import com.example.data.local.WallpaperRuleEntity
 import com.example.data.model.FilterParams
-import com.example.data.model.RotationTriggerMode
-import com.example.data.model.ScreenEventMode
+import com.example.data.model.FolderSortOrder
+import com.example.data.model.RotationInterval
 import com.example.data.model.ThemeMode
 import com.example.data.model.WallpaperFilterPreset
 import com.example.data.model.WallpaperScaleMode
@@ -107,11 +107,12 @@ class LumaFondoViewModel(application: Application) : AndroidViewModel(applicatio
         _isRefreshingLocation,
         _isRunningAutoChange
     ) { core, hasLoc, refreshingLoc, runningAuto ->
+        val useGps = !core.settings.powerSaverDisableGps
         val evaluation = RuleEvaluator.evaluate(
             rules = core.rules,
             zones = core.zones,
-            latitude = core.settings.lastLatitude,
-            longitude = core.settings.lastLongitude,
+            latitude = if (useGps) core.settings.lastLatitude else null,
+            longitude = if (useGps) core.settings.lastLongitude else null,
             overrideZoneId = core.settings.activeZoneOverrideId
         )
         val (screenW, screenH) = WallpaperApplier.getRealScreenResolution(app)
@@ -201,7 +202,7 @@ class LumaFondoViewModel(application: Application) : AndroidViewModel(applicatio
         viewModelScope.launch {
             val result = repository.applyRandomFromActiveSelection()
             result.onSuccess { title ->
-                _messages.tryEmit("Fondo aleatorio aplicado: \"$title\"")
+                _messages.tryEmit("Siguiente fondo aplicado: \"$title\"")
             }.onFailure { err ->
                 _messages.tryEmit(err.message ?: "No hay imágenes disponibles en tu selección")
             }
@@ -375,6 +376,13 @@ class LumaFondoViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    fun setFolderSortOrder(folder: FolderEntity, sortOrder: FolderSortOrder) {
+        viewModelScope.launch {
+            repository.setFolderSortOrder(folder, sortOrder)
+            _messages.tryEmit("\"${folder.name}\": presentación ${sortOrder.label.lowercase()}")
+        }
+    }
+
     fun deleteFolder(folder: FolderEntity) {
         viewModelScope.launch {
             repository.deleteFolder(folder)
@@ -386,7 +394,7 @@ class LumaFondoViewModel(application: Application) : AndroidViewModel(applicatio
         viewModelScope.launch {
             val result = repository.applyRandomFromFolder(folderId)
             result.onSuccess { title ->
-                _messages.tryEmit("Aplicada \"$title\" de $folderName")
+                _messages.tryEmit("Fondo aplicado: \"$title\" de $folderName")
             }.onFailure { err ->
                 _messages.tryEmit(err.message ?: "No hay imágenes en $folderName")
             }
@@ -421,6 +429,10 @@ class LumaFondoViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun refreshCurrentLocation(onCoordsCaptured: ((Double, Double) -> Unit)? = null) {
+        if (appState.value.settings.powerSaverDisableGps) {
+            _messages.tryEmit("GPS apagado en «Ahorrar más energía». Desactívalo en Ajustes para usar ubicación.")
+            return
+        }
         refreshLocationPermissionState()
         viewModelScope.launch {
             _isRefreshingLocation.value = true
@@ -461,7 +473,9 @@ class LumaFondoViewModel(application: Application) : AndroidViewModel(applicatio
         if (_isRunningAutoChange.value) return
         viewModelScope.launch {
             _isRunningAutoChange.value = true
-            val result = repository.runAutomaticChange(refreshLocation = LocationHelper.hasLocationPermission(app))
+            val useGps = !appState.value.settings.powerSaverDisableGps &&
+                LocationHelper.hasLocationPermission(app)
+            val result = repository.runAutomaticChange(refreshLocation = useGps)
             _isRunningAutoChange.value = false
             result.onSuccess { title ->
                 _messages.tryEmit("Fondo cambiado automáticamente: \"$title\"")
@@ -493,39 +507,51 @@ class LumaFondoViewModel(application: Application) : AndroidViewModel(applicatio
     fun setAutoRotate(enabled: Boolean) {
         viewModelScope.launch {
             repository.setAutoRotate(enabled)
-            val trigger = appState.value.settings.rotationTriggerMode
-            val message = when {
-                !enabled -> "Rotación automática pausada"
-                trigger == RotationTriggerMode.SCREEN_LOCK_UNLOCK ->
-                    "Modo ahorro activo: cambia solo al bloquear o desbloquear"
-                else -> "Rotación automática por intervalo activada"
+            val s = appState.value.settings
+            val intervalLabel = RotationInterval.fromMinutes(s.rotationIntervalMinutes).label
+            val message = if (!enabled) {
+                "Rotación automática desactivada"
+            } else if (s.onlyWhileScreenOn) {
+                "Rotación activa cada $intervalLabel (solo con pantalla encendida)"
+            } else {
+                "Rotación activa cada $intervalLabel"
             }
             _messages.tryEmit(message)
         }
     }
 
-    fun setRotationTriggerMode(mode: RotationTriggerMode) {
+    fun setRotationInterval(minutes: Long) {
         viewModelScope.launch {
-            repository.setRotationTriggerMode(mode)
+            repository.setRotationInterval(minutes)
+            val label = RotationInterval.fromMinutes(minutes).label
+            _messages.tryEmit("Intervalo actualizado: cada $label")
+        }
+    }
+
+    fun setOnlyWhileScreenOn(enabled: Boolean) {
+        viewModelScope.launch {
+            repository.setOnlyWhileScreenOn(enabled)
             _messages.tryEmit(
-                if (mode == RotationTriggerMode.SCREEN_LOCK_UNLOCK) {
-                    "Modo ahorro: solo al bloquear o desbloquear"
+                if (enabled) {
+                    "Solo cambiará con la pantalla encendida"
                 } else {
-                    "Modo por intervalo activado"
+                    "Seguirá cambiando aunque la pantalla esté bloqueada"
                 }
             )
         }
     }
 
-    fun setScreenEventMode(mode: ScreenEventMode) {
+    fun setPowerSaverDisableGps(enabled: Boolean) {
         viewModelScope.launch {
-            repository.setScreenEventMode(mode)
-            _messages.tryEmit("Se cambiará: ${mode.label}")
+            repository.setPowerSaverDisableGps(enabled)
+            _messages.tryEmit(
+                if (enabled) {
+                    "Ahorro máximo activo: funciones de GPS apagadas"
+                } else {
+                    "Funciones de GPS reactivadas"
+                }
+            )
         }
-    }
-
-    fun setRotationInterval(minutes: Long) {
-        viewModelScope.launch { repository.setRotationInterval(minutes) }
     }
 
     fun setAvoidRepeat(enabled: Boolean) {

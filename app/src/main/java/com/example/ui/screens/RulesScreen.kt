@@ -33,6 +33,7 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.LocationOff
 import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.MyLocation
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -153,7 +154,7 @@ fun RulesScreen(
                     appState = appState,
                     currentPhase = currentPhase,
                     onRefreshLocationClick = {
-                        if (appState.hasLocationPermission) {
+                        if (appState.settings.powerSaverDisableGps || appState.hasLocationPermission) {
                             onRefreshLocation(null)
                         } else {
                             locationPermissionLauncher.launch(
@@ -173,10 +174,13 @@ fun RulesScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     SectionHeader(
                         title = "Zonas de ubicación",
-                        subtitle = if (appState.settings.activeZoneOverrideId != null) {
-                            "Zona fijada manualmente (toca de nuevo para modo auto)"
-                        } else {
-                            "Detección mientras usas la app o ejecutas cambios"
+                        subtitle = when {
+                            appState.settings.powerSaverDisableGps ->
+                                "GPS apagado por ahorro de energía · solo selección manual"
+                            appState.settings.activeZoneOverrideId != null ->
+                                "Zona fijada manualmente (toca de nuevo para modo auto)"
+                            else ->
+                                "Detección mientras usas la app o ejecutas cambios"
                         },
                         trailing = {
                             TextButton(
@@ -396,7 +400,7 @@ fun RulesScreen(
             lastLat = appState.settings.lastLatitude,
             lastLng = appState.settings.lastLongitude,
             onRequestLocation = { onCaptured ->
-                if (appState.hasLocationPermission) {
+                if (appState.settings.powerSaverDisableGps || appState.hasLocationPermission) {
                     onRefreshLocation(onCaptured)
                 } else {
                     locationPermissionLauncher.launch(
@@ -488,11 +492,24 @@ private fun LiveAutomationBanner(
                         containerColor = accent.copy(alpha = 0.22f),
                         contentColor = accent
                     )
+                    val gpsOff = appState.settings.powerSaverDisableGps
                     StatusPill(
-                        text = zoneLabel,
-                        icon = if (eval?.activeZone != null) Icons.Rounded.LocationOn else Icons.Rounded.Public,
-                        containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.8f),
-                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+                        text = if (gpsOff && eval?.activeZone == null) "GPS apagado" else zoneLabel,
+                        icon = when {
+                            gpsOff && eval?.activeZone == null -> Icons.Rounded.LocationOff
+                            eval?.activeZone != null -> Icons.Rounded.LocationOn
+                            else -> Icons.Rounded.Public
+                        },
+                        containerColor = if (gpsOff && eval?.activeZone == null) {
+                            MaterialTheme.colorScheme.surfaceContainerHigh
+                        } else {
+                            MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.8f)
+                        },
+                        contentColor = if (gpsOff && eval?.activeZone == null) {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        } else {
+                            MaterialTheme.colorScheme.onSecondaryContainer
+                        }
                     )
                 }
 
@@ -507,9 +524,21 @@ private fun LiveAutomationBanner(
                         )
                     } else {
                         Icon(
-                            imageVector = Icons.Rounded.MyLocation,
-                            contentDescription = "Actualizar ubicación actual",
-                            tint = MaterialTheme.colorScheme.secondary
+                            imageVector = if (appState.settings.powerSaverDisableGps) {
+                                Icons.Rounded.LocationOff
+                            } else {
+                                Icons.Rounded.MyLocation
+                            },
+                            contentDescription = if (appState.settings.powerSaverDisableGps) {
+                                "GPS apagado por ahorro de energía"
+                            } else {
+                                "Actualizar ubicación actual"
+                            },
+                            tint = if (appState.settings.powerSaverDisableGps) {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            } else {
+                                MaterialTheme.colorScheme.secondary
+                            }
                         )
                     }
                 }

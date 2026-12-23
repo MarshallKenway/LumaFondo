@@ -40,6 +40,19 @@
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="Escucha eventos de bloqueo y desbloqueo de pantalla para cambiar el fondo bajo demanda y ahorrar batería sin temporizadores periódicos." />
         </service>
+
+        <receiver
+            android:name=".widget.NextWallpaperWidgetProvider"
+            android:exported="true"
+            android:label="LumaFondo · Siguiente">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                <action android:name="com.example.ACTION_WIDGET_NEXT_WALLPAPER" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/next_wallpaper_widget_info" />
+        </receiver>
     </application>
 
 </manifest>

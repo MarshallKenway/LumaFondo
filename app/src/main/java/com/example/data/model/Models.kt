@@ -252,58 +252,36 @@ enum class ThemeMode(val id: String, val label: String) {
 }
 
 enum class RotationInterval(val minutes: Long, val label: String) {
-    MANUAL(0L, "Manual"),
-    MIN_15(15L, "Cada 15 min"),
-    MIN_30(30L, "Cada 30 min"),
-    HOUR_1(60L, "Cada hora"),
-    HOUR_3(180L, "Cada 3 horas"),
-    HOUR_6(360L, "Cada 6 horas"),
-    HOUR_12(720L, "Cada 12 horas"),
-    DAILY(1440L, "Una vez al día");
+    MIN_1(1L, "1 min"),
+    MIN_5(5L, "5 min"),
+    MIN_15(15L, "15 min"),
+    MIN_30(30L, "30 min"),
+    HOUR_1(60L, "1 hora"),
+    HOUR_3(180L, "3 horas"),
+    HOUR_6(360L, "6 horas"),
+    HOUR_12(720L, "12 horas"),
+    DAILY(1440L, "1 día");
 
     companion object {
         fun fromMinutes(minutes: Long): RotationInterval =
-            entries.firstOrNull { it.minutes == minutes } ?: HOUR_1
+            entries.firstOrNull { it.minutes == minutes } ?: MIN_30
     }
 }
 
-enum class RotationTriggerMode(val id: String, val label: String, val shortDesc: String) {
-    PERIODIC(
-        id = "periodic",
-        label = "Por intervalo",
-        shortDesc = "Cambia cada cierto tiempo"
+enum class FolderSortOrder(val id: String, val label: String, val shortDesc: String) {
+    RANDOM(
+        id = "random",
+        label = "Aleatorio",
+        shortDesc = "Mezcla las imágenes al azar"
     ),
-    SCREEN_LOCK_UNLOCK(
-        id = "screen_lock_unlock",
-        label = "Bloqueo / desbloqueo",
-        shortDesc = "Sin temporizadores · ahorra batería"
+    NAME(
+        id = "name",
+        label = "Por nombre",
+        shortDesc = "Sigue el orden alfabético del archivo"
     );
 
     companion object {
-        fun fromId(id: String): RotationTriggerMode =
-            entries.firstOrNull { it.id == id } ?: PERIODIC
-    }
-}
-
-enum class ScreenEventMode(val id: String, val label: String, val shortDesc: String) {
-    LOCK_ONLY(
-        id = "lock_only",
-        label = "Solo al bloquear",
-        shortDesc = "Cambia cuando se apaga la pantalla"
-    ),
-    UNLOCK_ONLY(
-        id = "unlock_only",
-        label = "Solo al desbloquear",
-        shortDesc = "Cambia al desbloquear el teléfono"
-    ),
-    LOCK_AND_UNLOCK(
-        id = "lock_and_unlock",
-        label = "Ambos",
-        shortDesc = "Cambia al bloquear y al desbloquear"
-    );
-
-    companion object {
-        fun fromId(id: String): ScreenEventMode =
-            entries.firstOrNull { it.id == id } ?: LOCK_ONLY
+        fun fromId(id: String): FolderSortOrder =
+            entries.firstOrNull { it.id == id } ?: RANDOM
     }
 }

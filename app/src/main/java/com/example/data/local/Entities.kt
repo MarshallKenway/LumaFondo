@@ -11,7 +11,8 @@ data class FolderEntity(
     val isSafFolder: Boolean = true,
     val imageCount: Int = 0,
     val previewUri: String? = null,
-    val lastScannedAt: Long = System.currentTimeMillis()
+    val lastScannedAt: Long = System.currentTimeMillis(),
+    val sortOrder: String = "random"
 )
 
 @Entity(tableName = "folder_images")

@@ -29,6 +29,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Block
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Collections
 import androidx.compose.material.icons.rounded.CreateNewFolder
@@ -40,6 +41,8 @@ import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Shuffle
+import androidx.compose.material.icons.rounded.SkipNext
+import androidx.compose.material.icons.rounded.SortByAlpha
 import androidx.compose.material.icons.rounded.Wallpaper
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -48,6 +51,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -75,6 +79,7 @@ import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.data.local.FolderEntity
 import com.example.data.local.FolderImageEntity
+import com.example.data.model.FolderSortOrder
 import com.example.data.model.WallpaperFilterPreset
 import com.example.engine.RuleEvaluator
 import com.example.ui.AppDataUiState
@@ -96,6 +101,7 @@ fun FoldersScreen(
     onApplyRandomSelection: () -> Unit,
     onRescanFolder: (FolderEntity) -> Unit,
     onRenameFolder: (FolderEntity, String) -> Unit,
+    onSetFolderSortOrder: (FolderEntity, FolderSortOrder) -> Unit,
     onDeleteFolder: (FolderEntity) -> Unit,
     onApplyRandomFromFolder: (Long, String) -> Unit,
     onOpenImageInStudio: (String, String, WallpaperFilterPreset?) -> Unit,
@@ -222,9 +228,13 @@ fun FoldersScreen(
 
             if (appState.folders.isNotEmpty()) {
                 item {
+                    val allByName = selectedFolders.isNotEmpty() && selectedFolders.all {
+                        FolderSortOrder.fromId(it.sortOrder) == FolderSortOrder.NAME
+                    }
                     MultiSelectionSummaryBanner(
                         selectedCount = selectedFolders.size,
                         totalPhotos = totalSelectedPhotos,
+                        allByName = allByName,
                         activeZoneName = activeZone?.name,
                         previewUri = selectedFolders.firstOrNull { it.previewUri != null }?.previewUri,
                         onApplyRandom = onApplyRandomSelection
@@ -292,6 +302,7 @@ fun FoldersScreen(
                         onApplyRandom = { onApplyRandomFromFolder(folder.id, folder.name) },
                         onRescan = { onRescanFolder(folder) },
                         onRename = { renameTarget = folder },
+                        onSetSortOrder = { order -> onSetFolderSortOrder(folder, order) },
                         onDelete = { onDeleteFolder(folder) }
                     )
                 }
@@ -453,6 +464,7 @@ fun FoldersScreen(
 private fun MultiSelectionSummaryBanner(
     selectedCount: Int,
     totalPhotos: Int,
+    allByName: Boolean,
     activeZoneName: String?,
     previewUri: String?,
     onApplyRandom: () -> Unit
@@ -539,7 +551,11 @@ private fun MultiSelectionSummaryBanner(
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
                     text = if (selectedCount > 0) {
-                        "$totalPhotos fotos en el fondo aleatorio"
+                        if (allByName) {
+                            "$totalPhotos fotos en orden por nombre"
+                        } else {
+                            "$totalPhotos fotos en el fondo aleatorio"
+                        }
                     } else {
                         "Selecciona una o varias carpetas abajo"
                     },
@@ -556,8 +572,12 @@ private fun MultiSelectionSummaryBanner(
                 modifier = Modifier.testTag("apply_random_selection_button")
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.Shuffle,
-                    contentDescription = "Aplicar fondo aleatorio de las carpetas seleccionadas",
+                    imageVector = if (allByName) Icons.Rounded.SkipNext else Icons.Rounded.Shuffle,
+                    contentDescription = if (allByName) {
+                        "Aplicar siguiente imagen por nombre"
+                    } else {
+                        "Aplicar fondo aleatorio de las carpetas seleccionadas"
+                    },
                     tint = if (selectedCount > 0 && totalPhotos > 0) {
                         MaterialTheme.colorScheme.primary
                     } else {
@@ -580,9 +600,11 @@ private fun UserFolderCard(
     onApplyRandom: () -> Unit,
     onRescan: () -> Unit,
     onRename: () -> Unit,
+    onSetSortOrder: (FolderSortOrder) -> Unit,
     onDelete: () -> Unit
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
+    val sortOrder = FolderSortOrder.fromId(folder.sortOrder)
 
     Surface(
         modifier = Modifier
@@ -653,9 +675,11 @@ private fun UserFolderCard(
                 )
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(
-                    text = "${folder.imageCount} fotos · ${if (folder.isSafFolder) "Carpeta local" else "Colección"}",
+                    text = "${folder.imageCount} fotos · ${if (folder.isSafFolder) "Carpeta local" else "Colección"} · ${sortOrder.label}",
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
                 Spacer(modifier = Modifier.height(4.dp))
                 if (blockedInZoneName != null) {
@@ -691,16 +715,30 @@ private fun UserFolderCard(
                 }
             }
 
-            IconButton(onClick = onApplyRandom) {
+            IconButton(
+                onClick = onApplyRandom,
+                modifier = Modifier.testTag("folder_next_button_${folder.id}")
+            ) {
                 Icon(
-                    imageVector = Icons.Rounded.Shuffle,
-                    contentDescription = "Aplicar imagen aleatoria de ${folder.name}",
+                    imageVector = if (sortOrder == FolderSortOrder.NAME) {
+                        Icons.Rounded.SkipNext
+                    } else {
+                        Icons.Rounded.Shuffle
+                    },
+                    contentDescription = if (sortOrder == FolderSortOrder.NAME) {
+                        "Aplicar siguiente imagen por nombre de ${folder.name}"
+                    } else {
+                        "Aplicar imagen aleatoria de ${folder.name}"
+                    },
                     tint = MaterialTheme.colorScheme.primary
                 )
             }
 
             Box {
-                IconButton(onClick = { menuExpanded = true }) {
+                IconButton(
+                    onClick = { menuExpanded = true },
+                    modifier = Modifier.testTag("folder_options_button_${folder.id}")
+                ) {
                     Icon(
                         imageVector = Icons.Rounded.MoreVert,
                         contentDescription = "Opciones de carpeta",
@@ -719,6 +757,32 @@ private fun UserFolderCard(
                             onToggleSelect()
                         }
                     )
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                    DropdownMenuItem(
+                        text = { Text("Presentación: Aleatorio") },
+                        leadingIcon = { Icon(Icons.Rounded.Shuffle, contentDescription = null) },
+                        trailingIcon = if (sortOrder == FolderSortOrder.RANDOM) {
+                            { Icon(Icons.Rounded.Check, contentDescription = "Seleccionado", tint = MaterialTheme.colorScheme.primary) }
+                        } else null,
+                        onClick = {
+                            menuExpanded = false
+                            onSetSortOrder(FolderSortOrder.RANDOM)
+                        },
+                        modifier = Modifier.testTag("folder_sort_random_${folder.id}")
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Presentación: Por nombre") },
+                        leadingIcon = { Icon(Icons.Rounded.SortByAlpha, contentDescription = null) },
+                        trailingIcon = if (sortOrder == FolderSortOrder.NAME) {
+                            { Icon(Icons.Rounded.Check, contentDescription = "Seleccionado", tint = MaterialTheme.colorScheme.primary) }
+                        } else null,
+                        onClick = {
+                            menuExpanded = false
+                            onSetSortOrder(FolderSortOrder.NAME)
+                        },
+                        modifier = Modifier.testTag("folder_sort_name_${folder.id}")
+                    )
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
                     if (folder.isSafFolder) {
                         DropdownMenuItem(
                             text = { Text("Re-escanear") },

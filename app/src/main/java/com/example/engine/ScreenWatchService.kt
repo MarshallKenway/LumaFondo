@@ -1,5 +1,6 @@
 package com.example.engine
 
+import android.app.KeyguardManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -12,57 +13,40 @@ import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.example.LumaFondoApp
 import com.example.MainActivity
 import com.example.R
-import com.example.data.model.RotationTriggerMode
-import com.example.data.model.ScreenEventMode
+import com.example.data.model.RotationInterval
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 /**
- * Lightweight battery-saving service that reacts exclusively to screen lock (ACTION_SCREEN_OFF)
- * and unlock (ACTION_USER_PRESENT) broadcasts instead of waking the device on periodic timers.
+ * Lightweight screen-on slideshow service.
+ * Advances the wallpaper on the exact interval selected by the user ONLY while the screen
+ * is interactive and unlocked, and stops immediately when the screen turns off or locks.
  */
 class ScreenWatchService : Service() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var receiverRegistered = false
-    private var lastTriggerAtMs = 0L
+    private var timerJob: Job? = null
+    private var activeIntervalMinutes: Long = -1L
 
     private val screenReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             val action = intent?.action ?: return
-            if (action != Intent.ACTION_SCREEN_OFF && action != Intent.ACTION_USER_PRESENT) return
-
-            val now = System.currentTimeMillis()
-            if (now - lastTriggerAtMs < DEBOUNCE_MS) return
-
-            val app = applicationContext as? LumaFondoApp ?: return
-            serviceScope.launch {
-                val settings = app.repository.getCurrentSettings()
-                if (!settings.autoRotateEnabled ||
-                    settings.rotationTriggerMode != RotationTriggerMode.SCREEN_LOCK_UNLOCK
-                ) {
-                    stopSelf()
-                    return@launch
-                }
-
-                val shouldFire = when (settings.screenEventMode) {
-                    ScreenEventMode.LOCK_ONLY -> action == Intent.ACTION_SCREEN_OFF
-                    ScreenEventMode.UNLOCK_ONLY -> action == Intent.ACTION_USER_PRESENT
-                    ScreenEventMode.LOCK_AND_UNLOCK -> true
-                }
-                if (!shouldFire) return@launch
-
-                lastTriggerAtMs = System.currentTimeMillis()
-                // Never wake GPS during lock/unlock events to preserve battery life
-                app.repository.runAutomaticChange(refreshLocation = false)
+            when (action) {
+                Intent.ACTION_SCREEN_OFF -> cancelTimer()
+                Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> syncState()
             }
         }
     }
@@ -70,17 +54,20 @@ class ScreenWatchService : Service() {
     override fun onCreate() {
         super.onCreate()
         createNotificationChannel()
-        startForegroundSafely()
+        startForegroundSafely("Iniciando rotación...")
         registerScreenReceiver()
+        syncState()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        startForegroundSafely()
+        startForegroundSafely("Rotación con pantalla encendida")
         registerScreenReceiver()
+        syncState()
         return START_STICKY
     }
 
     override fun onDestroy() {
+        cancelTimer()
         unregisterScreenReceiver()
         serviceScope.cancel()
         super.onDestroy()
@@ -88,8 +75,80 @@ class ScreenWatchService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
-    private fun startForegroundSafely() {
-        val notification = buildNotification()
+    private fun syncState() {
+        val app = applicationContext as? LumaFondoApp ?: return
+        serviceScope.launch {
+            val settings = app.repository.getCurrentSettings()
+            if (!settings.autoRotateEnabled ||
+                !settings.onlyWhileScreenOn ||
+                settings.rotationIntervalMinutes <= 0L
+            ) {
+                cancelTimer()
+                stopSelf()
+                return@launch
+            }
+
+            val intervalLabel = RotationInterval.fromMinutes(settings.rotationIntervalMinutes).label
+            val isActiveNow = isScreenOnAndUnlocked()
+            val statusText = if (isActiveNow) {
+                "Cambia cada $intervalLabel · pantalla encendida"
+            } else {
+                "Pausada mientras la pantalla está bloqueada"
+            }
+            updateNotification(statusText)
+
+            if (isActiveNow) {
+                startOrRestartTimer(app, settings.rotationIntervalMinutes)
+            } else {
+                cancelTimer()
+            }
+        }
+    }
+
+    private fun startOrRestartTimer(app: LumaFondoApp, intervalMinutes: Long) {
+        val safeMinutes = intervalMinutes.coerceAtLeast(1L)
+        if (timerJob?.isActive == true && activeIntervalMinutes == safeMinutes) return
+        cancelTimer()
+        activeIntervalMinutes = safeMinutes
+        timerJob = serviceScope.launch {
+            val delayMs = safeMinutes * 60_000L
+            while (isActive) {
+                delay(delayMs)
+                val settings = app.repository.getCurrentSettings()
+                if (!settings.autoRotateEnabled || !settings.onlyWhileScreenOn) {
+                    stopSelf()
+                    break
+                }
+                if (!isScreenOnAndUnlocked()) {
+                    break
+                }
+                if (settings.rotationIntervalMinutes.coerceAtLeast(1L) != safeMinutes) {
+                    startOrRestartTimer(app, settings.rotationIntervalMinutes)
+                    break
+                }
+                app.repository.runAutomaticChange(
+                    refreshLocation = !settings.powerSaverDisableGps
+                )
+            }
+        }
+    }
+
+    private fun cancelTimer() {
+        timerJob?.cancel()
+        timerJob = null
+        activeIntervalMinutes = -1L
+    }
+
+    private fun isScreenOnAndUnlocked(): Boolean {
+        val powerManager = getSystemService(PowerManager::class.java)
+        val keyguardManager = getSystemService(KeyguardManager::class.java)
+        val isInteractive = powerManager?.isInteractive ?: true
+        val isLocked = keyguardManager?.isKeyguardLocked ?: false
+        return isInteractive && !isLocked
+    }
+
+    private fun startForegroundSafely(contentText: String) {
+        val notification = buildNotification(contentText)
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                 startForeground(
@@ -105,10 +164,19 @@ class ScreenWatchService : Service() {
         }
     }
 
+    private fun updateNotification(contentText: String) {
+        try {
+            val manager = getSystemService(NotificationManager::class.java)
+            manager?.notify(NOTIFICATION_ID, buildNotification(contentText))
+        } catch (_: Exception) {
+        }
+    }
+
     private fun registerScreenReceiver() {
         if (receiverRegistered) return
         val filter = IntentFilter().apply {
             addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_SCREEN_ON)
             addAction(Intent.ACTION_USER_PRESENT)
         }
         try {
@@ -138,10 +206,10 @@ class ScreenWatchService : Service() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(
                 CHANNEL_ID,
-                "Cambio por bloqueo/desbloqueo",
+                "Rotación con pantalla encendida",
                 NotificationManager.IMPORTANCE_MIN
             ).apply {
-                description = "Mantiene activo el cambio de fondo al bloquear o desbloquear para ahorrar batería"
+                description = "Mantiene activa la rotación por intervalo solo mientras la pantalla está encendida"
                 setShowBadge(false)
                 enableVibration(false)
                 enableLights(false)
@@ -152,7 +220,7 @@ class ScreenWatchService : Service() {
         }
     }
 
-    private fun buildNotification(): Notification {
+    private fun buildNotification(contentText: String): Notification {
         val openIntent = Intent(this, MainActivity::class.java)
         val pendingIntent = PendingIntent.getActivity(
             this,
@@ -162,8 +230,8 @@ class ScreenWatchService : Service() {
         )
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle("LumaFondo activo")
-            .setContentText("Modo ahorro: cambia solo al bloquear o desbloquear")
+            .setContentTitle("LumaFondo · Rotación activa")
+            .setContentText(contentText)
             .setPriority(NotificationCompat.PRIORITY_MIN)
             .setSilent(true)
             .setOngoing(true)
@@ -174,14 +242,12 @@ class ScreenWatchService : Service() {
     companion object {
         private const val CHANNEL_ID = "lumafondo_screen_watch"
         private const val NOTIFICATION_ID = 4102
-        private const val DEBOUNCE_MS = 1_500L
 
         fun start(context: Context) {
             val intent = Intent(context, ScreenWatchService::class.java)
             try {
                 ContextCompat.startForegroundService(context, intent)
             } catch (_: Exception) {
-                // System may defer starting FGS from certain background contexts
             }
         }
 

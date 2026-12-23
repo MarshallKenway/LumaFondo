@@ -9,8 +9,6 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
-import com.example.data.model.RotationTriggerMode
-import com.example.data.model.ScreenEventMode
 import com.example.data.model.ThemeMode
 import com.example.data.model.WallpaperScaleMode
 import com.example.data.model.WallpaperSizeMode
@@ -22,9 +20,9 @@ private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(na
 
 data class UserSettings(
     val autoRotateEnabled: Boolean = false,
-    val rotationTriggerMode: RotationTriggerMode = RotationTriggerMode.SCREEN_LOCK_UNLOCK,
-    val screenEventMode: ScreenEventMode = ScreenEventMode.LOCK_ONLY,
-    val rotationIntervalMinutes: Long = 60L,
+    val rotationIntervalMinutes: Long = 30L,
+    val onlyWhileScreenOn: Boolean = true,
+    val powerSaverDisableGps: Boolean = false,
     val avoidRepeatLast: Boolean = true,
     val autoTimeFilterEnabled: Boolean = true,
     val nightDimEnabled: Boolean = true,
@@ -46,9 +44,9 @@ data class UserSettings(
 class SettingsDataStore(private val context: Context) {
     private object Keys {
         val AUTO_ROTATE = booleanPreferencesKey("auto_rotate_enabled")
-        val ROTATION_TRIGGER_MODE = stringPreferencesKey("rotation_trigger_mode")
-        val SCREEN_EVENT_MODE = stringPreferencesKey("screen_event_mode")
         val ROTATION_INTERVAL = longPreferencesKey("rotation_interval_minutes")
+        val ONLY_WHILE_SCREEN_ON = booleanPreferencesKey("only_while_screen_on")
+        val POWER_SAVER_DISABLE_GPS = booleanPreferencesKey("power_saver_disable_gps")
         val AVOID_REPEAT = booleanPreferencesKey("avoid_repeat_last")
         val AUTO_TIME_FILTER = booleanPreferencesKey("auto_time_filter_enabled")
         val NIGHT_DIM = booleanPreferencesKey("night_dim_enabled")
@@ -70,13 +68,9 @@ class SettingsDataStore(private val context: Context) {
     val settings: Flow<UserSettings> = context.dataStore.data.map { prefs ->
         UserSettings(
             autoRotateEnabled = prefs[Keys.AUTO_ROTATE] ?: false,
-            rotationTriggerMode = RotationTriggerMode.fromId(
-                prefs[Keys.ROTATION_TRIGGER_MODE] ?: RotationTriggerMode.SCREEN_LOCK_UNLOCK.id
-            ),
-            screenEventMode = ScreenEventMode.fromId(
-                prefs[Keys.SCREEN_EVENT_MODE] ?: ScreenEventMode.LOCK_ONLY.id
-            ),
-            rotationIntervalMinutes = prefs[Keys.ROTATION_INTERVAL] ?: 60L,
+            rotationIntervalMinutes = prefs[Keys.ROTATION_INTERVAL] ?: 30L,
+            onlyWhileScreenOn = prefs[Keys.ONLY_WHILE_SCREEN_ON] ?: true,
+            powerSaverDisableGps = prefs[Keys.POWER_SAVER_DISABLE_GPS] ?: false,
             avoidRepeatLast = prefs[Keys.AVOID_REPEAT] ?: true,
             autoTimeFilterEnabled = prefs[Keys.AUTO_TIME_FILTER] ?: true,
             nightDimEnabled = prefs[Keys.NIGHT_DIM] ?: true,
@@ -109,16 +103,16 @@ class SettingsDataStore(private val context: Context) {
         context.dataStore.edit { it[Keys.AUTO_ROTATE] = enabled }
     }
 
-    suspend fun setRotationTriggerMode(mode: RotationTriggerMode) {
-        context.dataStore.edit { it[Keys.ROTATION_TRIGGER_MODE] = mode.id }
-    }
-
-    suspend fun setScreenEventMode(mode: ScreenEventMode) {
-        context.dataStore.edit { it[Keys.SCREEN_EVENT_MODE] = mode.id }
-    }
-
     suspend fun setRotationInterval(minutes: Long) {
         context.dataStore.edit { it[Keys.ROTATION_INTERVAL] = minutes }
+    }
+
+    suspend fun setOnlyWhileScreenOn(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.ONLY_WHILE_SCREEN_ON] = enabled }
+    }
+
+    suspend fun setPowerSaverDisableGps(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.POWER_SAVER_DISABLE_GPS] = enabled }
     }
 
     suspend fun setAvoidRepeat(enabled: Boolean) {

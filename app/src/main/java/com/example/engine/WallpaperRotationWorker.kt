@@ -1,13 +1,14 @@
 package com.example.engine
 
+import android.app.KeyguardManager
 import android.content.Context
+import android.os.PowerManager
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.example.LumaFondoApp
-import com.example.data.model.RotationTriggerMode
 import java.util.concurrent.TimeUnit
 
 class WallpaperRotationWorker(
@@ -18,12 +19,21 @@ class WallpaperRotationWorker(
     override suspend fun doWork(): Result {
         val app = applicationContext as? LumaFondoApp ?: return Result.failure()
         val settings = app.repository.getCurrentSettings()
-        if (!settings.autoRotateEnabled ||
-            settings.rotationTriggerMode != RotationTriggerMode.PERIODIC
-        ) {
+        if (!settings.autoRotateEnabled) {
             return Result.success()
         }
-        val outcome = app.repository.runAutomaticChange(refreshLocation = true)
+        if (settings.onlyWhileScreenOn) {
+            val powerManager = applicationContext.getSystemService(PowerManager::class.java)
+            val keyguardManager = applicationContext.getSystemService(KeyguardManager::class.java)
+            val isInteractive = powerManager?.isInteractive ?: true
+            val isLocked = keyguardManager?.isKeyguardLocked ?: false
+            if (!isInteractive || isLocked) {
+                return Result.success()
+            }
+        }
+        val outcome = app.repository.runAutomaticChange(
+            refreshLocation = !settings.powerSaverDisableGps
+        )
         return if (outcome.isSuccess) Result.success() else Result.retry()
     }
 }
@@ -34,39 +44,33 @@ object RotationScheduler {
     fun syncSchedule(
         context: Context,
         enabled: Boolean,
-        triggerMode: RotationTriggerMode,
-        intervalMinutes: Long
+        intervalMinutes: Long,
+        onlyWhileScreenOn: Boolean
     ) {
         val workManager = WorkManager.getInstance(context)
-        if (!enabled) {
+        if (!enabled || intervalMinutes <= 0L) {
             workManager.cancelUniqueWork(WORK_NAME)
             ScreenWatchService.stop(context)
             return
         }
 
-        when (triggerMode) {
-            RotationTriggerMode.SCREEN_LOCK_UNLOCK -> {
-                // Cancel all periodic timer wakeups for battery savings
-                workManager.cancelUniqueWork(WORK_NAME)
-                ScreenWatchService.start(context)
-            }
-            RotationTriggerMode.PERIODIC -> {
-                ScreenWatchService.stop(context)
-                if (intervalMinutes <= 0L) {
-                    workManager.cancelUniqueWork(WORK_NAME)
-                    return
-                }
-                val safeMinutes = intervalMinutes.coerceAtLeast(15L)
-                val request = PeriodicWorkRequestBuilder<WallpaperRotationWorker>(
-                    safeMinutes,
-                    TimeUnit.MINUTES
-                ).build()
-                workManager.enqueueUniquePeriodicWork(
-                    WORK_NAME,
-                    ExistingPeriodicWorkPolicy.UPDATE,
-                    request
-                )
-            }
+        if (onlyWhileScreenOn) {
+            // Exact interval ONLY while screen is on and unlocked; zero wakeups while locked
+            workManager.cancelUniqueWork(WORK_NAME)
+            ScreenWatchService.start(context)
+        } else {
+            // Background periodic schedule via WorkManager (OS minimum: 15 min)
+            ScreenWatchService.stop(context)
+            val safeMinutes = intervalMinutes.coerceAtLeast(15L)
+            val request = PeriodicWorkRequestBuilder<WallpaperRotationWorker>(
+                safeMinutes,
+                TimeUnit.MINUTES
+            ).build()
+            workManager.enqueueUniquePeriodicWork(
+                WORK_NAME,
+                ExistingPeriodicWorkPolicy.UPDATE,
+                request
+            )
         }
     }
 }

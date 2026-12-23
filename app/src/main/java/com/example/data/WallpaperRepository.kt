@@ -15,8 +15,7 @@ import com.example.data.local.WallpaperHistoryEntity
 import com.example.data.local.WallpaperRuleDao
 import com.example.data.local.WallpaperRuleEntity
 import com.example.data.model.FilterParams
-import com.example.data.model.RotationTriggerMode
-import com.example.data.model.ScreenEventMode
+import com.example.data.model.FolderSortOrder
 import com.example.data.model.ThemeMode
 import com.example.data.model.WallpaperFilterPreset
 import com.example.data.model.WallpaperScaleMode
@@ -28,6 +27,7 @@ import com.example.engine.RotationScheduler
 import com.example.engine.RuleEvaluator
 import com.example.engine.SafFolderScanner
 import com.example.engine.WallpaperApplier
+import com.example.widget.NextWallpaperWidgetProvider
 import kotlinx.coroutines.flow.Flow
 
 data class CandidateImage(
@@ -136,6 +136,10 @@ class WallpaperRepository(
         }
     }
 
+    suspend fun setFolderSortOrder(folder: FolderEntity, sortOrder: FolderSortOrder) {
+        folderDao.update(folder.copy(sortOrder = sortOrder.id))
+    }
+
     suspend fun deleteFolder(folder: FolderEntity) {
         folderDao.deleteImagesForFolder(folder.id)
         folderDao.delete(folder)
@@ -210,6 +214,9 @@ class WallpaperRepository(
         settingsStore.setZoneOverride(zoneId)
 
     suspend fun refreshLocation(): Result<Pair<Double, Double>> = runCatching {
+        if (settingsStore.current().powerSaverDisableGps) {
+            throw IllegalStateException("GPS apagado en «Ahorrar más energía»")
+        }
         val coords = LocationHelper.getCurrentLocation(context)
             ?: throw IllegalStateException("No se pudo obtener la ubicación actual")
         settingsStore.saveLastLocation(coords.latitude, coords.longitude)
@@ -221,11 +228,12 @@ class WallpaperRepository(
         val allRules = ruleDao.getEnabled()
         val allZones = zoneDao.getAll()
         val prefs = settingsStore.current()
+        val useGps = !prefs.powerSaverDisableGps
         return RuleEvaluator.evaluate(
             rules = allRules,
             zones = allZones,
-            latitude = prefs.lastLatitude,
-            longitude = prefs.lastLongitude,
+            latitude = if (useGps) prefs.lastLatitude else null,
+            longitude = if (useGps) prefs.lastLongitude else null,
             overrideZoneId = prefs.activeZoneOverrideId
         )
     }
@@ -261,12 +269,18 @@ class WallpaperRepository(
                     zoneName = zoneName
                 )
             )
+            NextWallpaperWidgetProvider.refreshAll(
+                context = context,
+                title = title,
+                status = ruleName ?: "Actualizado"
+            )
         }
         return result
     }
 
     suspend fun runAutomaticChange(refreshLocation: Boolean = false): Result<String> = runCatching {
-        if (refreshLocation && LocationHelper.hasLocationPermission(context)) {
+        val initialPrefs = settingsStore.current()
+        if (refreshLocation && !initialPrefs.powerSaverDisableGps && LocationHelper.hasLocationPermission(context)) {
             val coords = LocationHelper.getCurrentLocation(context)
             if (coords != null) {
                 settingsStore.saveLastLocation(coords.latitude, coords.longitude)
@@ -300,10 +314,14 @@ class WallpaperRepository(
             baseFolderIds
         }
 
-        if (targetFolderIds.isNotEmpty()) {
-            folderDao.getImagesForFolders(targetFolderIds).forEach {
-                candidatePool.add(CandidateImage(it.imageUri, it.displayName))
-            }
+        val folderEntitiesById = folderDao.getAll().associateBy { it.id }
+        val rawImages = if (targetFolderIds.isNotEmpty()) {
+            folderDao.getImagesForFolders(targetFolderIds)
+        } else {
+            emptyList()
+        }
+        rawImages.forEach {
+            candidatePool.add(CandidateImage(it.imageUri, it.displayName))
         }
 
         if (candidatePool.isEmpty()) {
@@ -315,12 +333,18 @@ class WallpaperRepository(
             throw IllegalStateException(msg)
         }
 
-        val filteredPool = if (prefs.avoidRepeatLast && candidatePool.size > 1 && prefs.lastAppliedUri != null) {
-            candidatePool.filter { it.uri != prefs.lastAppliedUri }.ifEmpty { candidatePool }
-        } else {
-            candidatePool
-        }
-        val chosen = filteredPool.random()
+        val effectiveOrder = resolveEffectiveSortOrder(
+            targetFolderIds = targetFolderIds,
+            foldersById = folderEntitiesById,
+            images = rawImages,
+            lastAppliedUri = prefs.lastAppliedUri
+        )
+        val chosen = pickNextImage(
+            pool = candidatePool,
+            sortOrder = effectiveOrder,
+            lastUri = prefs.lastAppliedUri,
+            avoidRepeat = prefs.avoidRepeatLast
+        )
         val preset = if (rule != null) {
             WallpaperFilterPreset.fromId(rule.filterPresetId)
         } else {
@@ -337,7 +361,11 @@ class WallpaperRepository(
             title = chosen.title,
             filterParams = FilterParams(preset = preset),
             target = target,
-            ruleName = rule?.name ?: "Carpetas activas",
+            ruleName = rule?.name ?: if (effectiveOrder == FolderSortOrder.NAME) {
+                "Orden por nombre"
+            } else {
+                "Carpetas activas"
+            },
             zoneName = zone?.name
         )
         applyResult.getOrThrow()
@@ -348,8 +376,8 @@ class WallpaperRepository(
         val prefs = settingsStore.current()
         val eval = evaluateCurrentRule()
         val zone = eval.activeZone
-        val allFolders = folderDao.getAll().map { it.id }
-        val baseIds = prefs.activeFolderIds.filter { allFolders.contains(it) }
+        val foldersById = folderDao.getAll().associateBy { it.id }
+        val baseIds = prefs.activeFolderIds.filter { foldersById.containsKey(it) }
         if (baseIds.isEmpty()) {
             throw IllegalStateException("Selecciona al menos una carpeta")
         }
@@ -365,47 +393,120 @@ class WallpaperRepository(
         if (allowedIds.isEmpty()) {
             throw IllegalStateException("Ninguna carpeta seleccionada está permitida en \"${zone?.name}\"")
         }
-        val pool = folderDao.getImagesForFolders(allowedIds).map {
-            CandidateImage(it.imageUri, it.displayName)
-        }
+        val rawImages = folderDao.getImagesForFolders(allowedIds)
+        val pool = rawImages.map { CandidateImage(it.imageUri, it.displayName) }
         if (pool.isEmpty()) {
             throw IllegalStateException("Las carpetas seleccionadas no tienen imágenes")
         }
-        val chosen = if (prefs.avoidRepeatLast && pool.size > 1 && prefs.lastAppliedUri != null) {
-            pool.filter { it.uri != prefs.lastAppliedUri }.ifEmpty { pool }.random()
-        } else {
-            pool.random()
+        val effectiveOrder = resolveEffectiveSortOrder(
+            targetFolderIds = allowedIds,
+            foldersById = foldersById,
+            images = rawImages,
+            lastAppliedUri = prefs.lastAppliedUri
+        )
+        val chosen = pickNextImage(
+            pool = pool,
+            sortOrder = effectiveOrder,
+            lastUri = prefs.lastAppliedUri,
+            avoidRepeat = prefs.avoidRepeatLast
+        )
+        val ruleLabel = when {
+            effectiveOrder == FolderSortOrder.NAME && allowedIds.size > 1 ->
+                "Por nombre (${allowedIds.size} carpetas)"
+            effectiveOrder == FolderSortOrder.NAME -> "Por nombre"
+            allowedIds.size > 1 -> "Selección (${allowedIds.size} carpetas)"
+            else -> "Carpeta activa"
         }
         applyManualWallpaper(
             uriString = chosen.uri,
             title = chosen.title,
             filterParams = FilterParams(preset = WallpaperFilterPreset.AUTO_SMART),
             target = WallpaperTarget.BOTH,
-            ruleName = if (allowedIds.size > 1) "Selección (${allowedIds.size} carpetas)" else "Carpeta activa",
+            ruleName = ruleLabel,
             zoneName = zone?.name
         ).getOrThrow()
         chosen.title
     }
 
     suspend fun applyRandomFromFolder(folderId: Long): Result<String> = runCatching {
+        val folder = folderDao.getById(folderId)
+        val sortOrder = FolderSortOrder.fromId(folder?.sortOrder ?: "random")
         val pool = folderDao.getImagesForFolders(listOf(folderId)).map {
             CandidateImage(it.imageUri, it.displayName)
         }
         if (pool.isEmpty()) throw IllegalStateException("Esta carpeta no tiene imágenes")
         val prefs = settingsStore.current()
-        val chosen = if (prefs.avoidRepeatLast && pool.size > 1 && prefs.lastAppliedUri != null) {
-            pool.filter { it.uri != prefs.lastAppliedUri }.ifEmpty { pool }.random()
-        } else {
-            pool.random()
-        }
+        val chosen = pickNextImage(
+            pool = pool,
+            sortOrder = sortOrder,
+            lastUri = prefs.lastAppliedUri,
+            avoidRepeat = prefs.avoidRepeatLast
+        )
         applyManualWallpaper(
             uriString = chosen.uri,
             title = chosen.title,
             filterParams = FilterParams(preset = WallpaperFilterPreset.AUTO_SMART),
             target = WallpaperTarget.BOTH,
-            ruleName = "Aleatorio de carpeta"
+            ruleName = if (sortOrder == FolderSortOrder.NAME) "Orden por nombre" else "Aleatorio de carpeta"
         ).getOrThrow()
         chosen.title
+    }
+
+    private fun resolveEffectiveSortOrder(
+        targetFolderIds: List<Long>,
+        foldersById: Map<Long, FolderEntity>,
+        images: List<FolderImageEntity>,
+        lastAppliedUri: String?
+    ): FolderSortOrder {
+        if (targetFolderIds.isEmpty()) return FolderSortOrder.RANDOM
+        val targetFolders = targetFolderIds.mapNotNull { foldersById[it] }
+        if (targetFolders.isEmpty()) return FolderSortOrder.RANDOM
+        if (targetFolders.all { FolderSortOrder.fromId(it.sortOrder) == FolderSortOrder.NAME }) {
+            return FolderSortOrder.NAME
+        }
+        if (lastAppliedUri != null) {
+            val lastFolderId = images.firstOrNull { it.imageUri == lastAppliedUri }?.folderId
+            val lastFolder = lastFolderId?.let { foldersById[it] }
+            if (lastFolder != null && FolderSortOrder.fromId(lastFolder.sortOrder) == FolderSortOrder.NAME) {
+                return FolderSortOrder.NAME
+            }
+        }
+        return FolderSortOrder.RANDOM
+    }
+
+    private fun pickNextImage(
+        pool: List<CandidateImage>,
+        sortOrder: FolderSortOrder,
+        lastUri: String?,
+        avoidRepeat: Boolean
+    ): CandidateImage {
+        if (pool.size == 1) return pool.first()
+        return when (sortOrder) {
+            FolderSortOrder.NAME -> {
+                val sorted = pool.sortedWith(
+                    compareBy<CandidateImage, String>(String.CASE_INSENSITIVE_ORDER) { it.title }
+                        .thenBy { it.uri }
+                )
+                val currentIdx = if (lastUri != null) {
+                    sorted.indexOfFirst { it.uri == lastUri }
+                } else {
+                    -1
+                }
+                val nextIdx = if (currentIdx in sorted.indices) {
+                    (currentIdx + 1) % sorted.size
+                } else {
+                    0
+                }
+                sorted[nextIdx]
+            }
+            FolderSortOrder.RANDOM -> {
+                if (avoidRepeat && lastUri != null) {
+                    pool.filter { it.uri != lastUri }.ifEmpty { pool }.random()
+                } else {
+                    pool.random()
+                }
+            }
+        }
     }
 
     suspend fun getCurrentSettings(): UserSettings = settingsStore.current()
@@ -415,8 +516,8 @@ class WallpaperRepository(
         RotationScheduler.syncSchedule(
             context = context,
             enabled = current.autoRotateEnabled,
-            triggerMode = current.rotationTriggerMode,
-            intervalMinutes = current.rotationIntervalMinutes
+            intervalMinutes = current.rotationIntervalMinutes,
+            onlyWhileScreenOn = current.onlyWhileScreenOn
         )
     }
 
@@ -426,24 +527,9 @@ class WallpaperRepository(
         RotationScheduler.syncSchedule(
             context = context,
             enabled = enabled,
-            triggerMode = current.rotationTriggerMode,
-            intervalMinutes = current.rotationIntervalMinutes
+            intervalMinutes = current.rotationIntervalMinutes,
+            onlyWhileScreenOn = current.onlyWhileScreenOn
         )
-    }
-
-    suspend fun setRotationTriggerMode(mode: RotationTriggerMode) {
-        settingsStore.setRotationTriggerMode(mode)
-        val current = settingsStore.current()
-        RotationScheduler.syncSchedule(
-            context = context,
-            enabled = current.autoRotateEnabled,
-            triggerMode = mode,
-            intervalMinutes = current.rotationIntervalMinutes
-        )
-    }
-
-    suspend fun setScreenEventMode(mode: ScreenEventMode) {
-        settingsStore.setScreenEventMode(mode)
     }
 
     suspend fun setRotationInterval(minutes: Long) {
@@ -452,9 +538,24 @@ class WallpaperRepository(
         RotationScheduler.syncSchedule(
             context = context,
             enabled = current.autoRotateEnabled,
-            triggerMode = current.rotationTriggerMode,
-            intervalMinutes = minutes
+            intervalMinutes = minutes,
+            onlyWhileScreenOn = current.onlyWhileScreenOn
         )
+    }
+
+    suspend fun setOnlyWhileScreenOn(enabled: Boolean) {
+        settingsStore.setOnlyWhileScreenOn(enabled)
+        val current = settingsStore.current()
+        RotationScheduler.syncSchedule(
+            context = context,
+            enabled = current.autoRotateEnabled,
+            intervalMinutes = current.rotationIntervalMinutes,
+            onlyWhileScreenOn = enabled
+        )
+    }
+
+    suspend fun setPowerSaverDisableGps(enabled: Boolean) {
+        settingsStore.setPowerSaverDisableGps(enabled)
     }
 
     suspend fun setAvoidRepeat(enabled: Boolean) = settingsStore.setAvoidRepeat(enabled)

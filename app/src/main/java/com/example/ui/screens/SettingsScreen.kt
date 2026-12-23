@@ -1,6 +1,8 @@
 package com.example.ui.screens
 
 import android.Manifest
+import android.appwidget.AppWidgetManager
+import android.content.ComponentName
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -28,20 +30,20 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AspectRatio
 import androidx.compose.material.icons.rounded.AutoAwesome
-import androidx.compose.material.icons.rounded.BatterySaver
 import androidx.compose.material.icons.rounded.Crop
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.History
-import androidx.compose.material.icons.rounded.Lock
-import androidx.compose.material.icons.rounded.LockOpen
+import androidx.compose.material.icons.rounded.LightMode
+import androidx.compose.material.icons.rounded.LocationOff
 import androidx.compose.material.icons.rounded.OpenInFull
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.PhotoSizeSelectLarge
 import androidx.compose.material.icons.rounded.Replay
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Shuffle
-import androidx.compose.material.icons.rounded.SyncLock
+import androidx.compose.material.icons.rounded.Widgets
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -53,19 +55,22 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.data.local.WallpaperHistoryEntity
 import com.example.data.model.RotationInterval
-import com.example.data.model.RotationTriggerMode
-import com.example.data.model.ScreenEventMode
 import com.example.data.model.ThemeMode
 import com.example.data.model.WallpaperFilterPreset
 import com.example.data.model.WallpaperScaleMode
@@ -74,17 +79,17 @@ import com.example.data.model.WallpaperTarget
 import com.example.ui.AppDataUiState
 import com.example.ui.components.EmptyStudioCard
 import com.example.ui.components.SectionHeader
-import com.example.ui.components.StatusPill
 import com.example.ui.components.formatRelativeTimestamp
+import com.example.widget.NextWallpaperWidgetProvider
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(
     appState: AppDataUiState,
     onSetAutoRotate: (Boolean) -> Unit,
-    onSetRotationTriggerMode: (RotationTriggerMode) -> Unit,
-    onSetScreenEventMode: (ScreenEventMode) -> Unit,
     onSetRotationInterval: (Long) -> Unit,
+    onSetOnlyWhileScreenOn: (Boolean) -> Unit,
+    onSetPowerSaverDisableGps: (Boolean) -> Unit,
     onSetAvoidRepeat: (Boolean) -> Unit,
     onSetAutoTimeFilter: (Boolean) -> Unit,
     onSetNightDim: (Boolean) -> Unit,
@@ -96,6 +101,8 @@ fun SettingsScreen(
     modifier: Modifier = Modifier
 ) {
     val s = appState.settings
+    val context = LocalContext.current
+    var widgetHint by remember { mutableStateOf<String?>(null) }
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { _ ->
@@ -137,7 +144,105 @@ fun SettingsScreen(
                 }
             }
 
-            // Automation settings card
+            // New clean automatic rotation card
+            item {
+                val activeInterval = RotationInterval.fromMinutes(s.rotationIntervalMinutes)
+                Surface(
+                    shape = RoundedCornerShape(22.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    border = BorderStroke(
+                        width = 1.dp,
+                        color = if (s.autoRotateEnabled) {
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)
+                        } else {
+                            MaterialTheme.colorScheme.outlineVariant
+                        }
+                    )
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        SettingsToggleRow(
+                            icon = Icons.Rounded.Schedule,
+                            title = "Rotación automática",
+                            subtitle = when {
+                                !s.autoRotateEnabled -> "Desactivada"
+                                s.onlyWhileScreenOn -> "Cada ${activeInterval.label} · solo pantalla encendida"
+                                else -> "Cada ${activeInterval.label} · siempre activa"
+                            },
+                            checked = s.autoRotateEnabled,
+                            onCheckedChange = { enabled ->
+                                if (enabled && s.onlyWhileScreenOn) {
+                                    requestNotificationsIfNeeded()
+                                }
+                                onSetAutoRotate(enabled)
+                            },
+                            testTag = "auto_rotate_switch"
+                        )
+
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                text = "Tiempo entre cambios",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                RotationInterval.entries.forEach { interval ->
+                                    val selected = s.rotationIntervalMinutes == interval.minutes
+                                    FilterChip(
+                                        selected = selected,
+                                        onClick = {
+                                            if (s.autoRotateEnabled && s.onlyWhileScreenOn) {
+                                                requestNotificationsIfNeeded()
+                                            }
+                                            onSetRotationInterval(interval.minutes)
+                                        },
+                                        label = { Text(interval.label, maxLines = 1) },
+                                        modifier = Modifier.testTag("interval_chip_${interval.minutes}")
+                                    )
+                                }
+                            }
+                            if (!s.onlyWhileScreenOn && s.rotationIntervalMinutes < 15L) {
+                                Text(
+                                    text = "Con la pantalla apagada, Android usa un mínimo de 15 min en segundo plano. Activa «Solo con pantalla encendida» para usar ${activeInterval.label}.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        }
+
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                        SettingsToggleRow(
+                            icon = Icons.Rounded.LightMode,
+                            title = "Solo con pantalla encendida",
+                            subtitle = if (s.onlyWhileScreenOn) {
+                                "Se pausa al bloquear el teléfono para ahorrar energía"
+                            } else {
+                                "Continúa cambiando incluso con la pantalla bloqueada"
+                            },
+                            checked = s.onlyWhileScreenOn,
+                            onCheckedChange = { enabled ->
+                                if (enabled && s.autoRotateEnabled) {
+                                    requestNotificationsIfNeeded()
+                                }
+                                onSetOnlyWhileScreenOn(enabled)
+                            },
+                            testTag = "only_while_screen_on_switch"
+                        )
+                    }
+                }
+            }
+
+            // General preferences & battery saving card
             item {
                 Surface(
                     shape = RoundedCornerShape(22.dp),
@@ -151,155 +256,17 @@ fun SettingsScreen(
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         SettingsToggleRow(
-                            icon = if (s.rotationTriggerMode == RotationTriggerMode.SCREEN_LOCK_UNLOCK) {
-                                Icons.Rounded.BatterySaver
+                            icon = Icons.Rounded.LocationOff,
+                            title = "Ahorrar más energía (apagar GPS)",
+                            subtitle = if (s.powerSaverDisableGps) {
+                                "Funciones de GPS desactivadas en toda la app"
                             } else {
-                                Icons.Rounded.Schedule
+                                "Apaga el GPS y la detección automática por ubicación"
                             },
-                            title = "Rotación automática",
-                            subtitle = if (s.rotationTriggerMode == RotationTriggerMode.SCREEN_LOCK_UNLOCK) {
-                                "Ahorro de batería · solo al bloquear/desbloquear"
-                            } else {
-                                "Ejecuta tus reglas por intervalo"
-                            },
-                            checked = s.autoRotateEnabled,
-                            onCheckedChange = { enabled ->
-                                if (enabled && s.rotationTriggerMode == RotationTriggerMode.SCREEN_LOCK_UNLOCK) {
-                                    requestNotificationsIfNeeded()
-                                }
-                                onSetAutoRotate(enabled)
-                            },
-                            testTag = "auto_rotate_switch"
+                            checked = s.powerSaverDisableGps,
+                            onCheckedChange = onSetPowerSaverDisableGps,
+                            testTag = "power_saver_disable_gps_switch"
                         )
-
-                        if (s.autoRotateEnabled) {
-                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text(
-                                    text = "Modo de activación",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                FlowRow(
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    RotationTriggerMode.entries.forEach { mode ->
-                                        val selected = s.rotationTriggerMode == mode
-                                        FilterChip(
-                                            selected = selected,
-                                            onClick = {
-                                                if (mode == RotationTriggerMode.SCREEN_LOCK_UNLOCK) {
-                                                    requestNotificationsIfNeeded()
-                                                }
-                                                onSetRotationTriggerMode(mode)
-                                            },
-                                            label = { Text(mode.label, maxLines = 1) },
-                                            leadingIcon = {
-                                                Icon(
-                                                    imageVector = if (mode == RotationTriggerMode.SCREEN_LOCK_UNLOCK) {
-                                                        Icons.Rounded.BatterySaver
-                                                    } else {
-                                                        Icons.Rounded.Schedule
-                                                    },
-                                                    contentDescription = null,
-                                                    modifier = Modifier.size(16.dp)
-                                                )
-                                            },
-                                            modifier = Modifier.testTag("trigger_mode_chip_${mode.id}")
-                                        )
-                                    }
-                                }
-                            }
-
-                            if (s.rotationTriggerMode == RotationTriggerMode.SCREEN_LOCK_UNLOCK) {
-                                Surface(
-                                    shape = RoundedCornerShape(16.dp),
-                                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.28f),
-                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f))
-                                ) {
-                                    Column(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(12.dp),
-                                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                        ) {
-                                            StatusPill(
-                                                text = "Ahorro de batería",
-                                                icon = Icons.Rounded.BatterySaver,
-                                                containerColor = MaterialTheme.colorScheme.primaryContainer,
-                                                contentColor = MaterialTheme.colorScheme.onPrimaryContainer
-                                            )
-                                            Text(
-                                                text = "Sin temporizadores ni GPS",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
-                                        }
-                                        Text(
-                                            text = "Cuándo cambiar la imagen",
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = MaterialTheme.colorScheme.onSurface
-                                        )
-                                        FlowRow(
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                                        ) {
-                                            ScreenEventMode.entries.forEach { eventMode ->
-                                                val icon = when (eventMode) {
-                                                    ScreenEventMode.LOCK_ONLY -> Icons.Rounded.Lock
-                                                    ScreenEventMode.UNLOCK_ONLY -> Icons.Rounded.LockOpen
-                                                    ScreenEventMode.LOCK_AND_UNLOCK -> Icons.Rounded.SyncLock
-                                                }
-                                                FilterChip(
-                                                    selected = s.screenEventMode == eventMode,
-                                                    onClick = { onSetScreenEventMode(eventMode) },
-                                                    label = { Text(eventMode.label, maxLines = 1) },
-                                                    leadingIcon = {
-                                                        Icon(
-                                                            imageVector = icon,
-                                                            contentDescription = null,
-                                                            modifier = Modifier.size(16.dp)
-                                                        )
-                                                    },
-                                                    modifier = Modifier.testTag("screen_event_chip_${eventMode.id}")
-                                                )
-                                            }
-                                        }
-                                        Text(
-                                            text = s.screenEventMode.shortDesc,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                }
-                            } else {
-                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    Text(
-                                        text = "Frecuencia de cambio",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                    FlowRow(
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                                    ) {
-                                        RotationInterval.entries
-                                            .filter { it != RotationInterval.MANUAL }
-                                            .forEach { interval ->
-                                                FilterChip(
-                                                    selected = s.rotationIntervalMinutes == interval.minutes,
-                                                    onClick = { onSetRotationInterval(interval.minutes) },
-                                                    label = { Text(interval.label) }
-                                                )
-                                            }
-                                    }
-                                }
-                            }
-                        }
 
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
@@ -333,6 +300,84 @@ fun SettingsScreen(
                             onCheckedChange = onSetNightDim,
                             testTag = "night_dim_switch"
                         )
+                    }
+                }
+            }
+
+            // Home screen widget shortcut
+            item {
+                Surface(
+                    shape = RoundedCornerShape(22.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                modifier = Modifier.weight(1f),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Widgets,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Column {
+                                    Text(
+                                        text = "Widget «Siguiente imagen»",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = "Cambia el fondo en un toque desde la pantalla de inicio",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            FilledTonalButton(
+                                onClick = {
+                                    val manager = AppWidgetManager.getInstance(context)
+                                    val supported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                                        manager.isRequestPinAppWidgetSupported
+                                    if (supported) {
+                                        val requested = manager.requestPinAppWidget(
+                                            ComponentName(context, NextWallpaperWidgetProvider::class.java),
+                                            null,
+                                            null
+                                        )
+                                        widgetHint = if (requested) {
+                                            "Confirma en tu pantalla de inicio para colocar el widget."
+                                        } else {
+                                            "Añade «LumaFondo · Siguiente» desde el menú de widgets."
+                                        }
+                                    } else {
+                                        widgetHint = "Mantén pulsada la pantalla de inicio y añade «LumaFondo · Siguiente»."
+                                    }
+                                },
+                                modifier = Modifier.testTag("pin_next_widget_button")
+                            ) {
+                                Text("Añadir", maxLines = 1)
+                            }
+                        }
+                        widgetHint?.let { hint ->
+                            Text(
+                                text = hint,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
                     }
                 }
             }
