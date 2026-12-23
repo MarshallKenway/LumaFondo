@@ -1,0 +1,6 @@
+{
+  "name": "LumaFondo",
+  "description": "Cambiador inteligente de fondos de pantalla con filtros automáticos, carpetas de la galería y reglas por ubicación y hora del día.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

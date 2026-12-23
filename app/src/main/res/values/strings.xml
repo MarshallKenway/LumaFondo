@@ -1,0 +1,28 @@
+<resources>
+    <string name="app_name">LumaFondo</string>
+    <string name="nav_studio">Estudio</string>
+    <string name="nav_folders">Carpetas</string>
+    <string name="nav_rules">Reglas</string>
+    <string name="nav_settings">Ajustes</string>
+    <string name="studio_title">LumaFondo</string>
+    <string name="studio_subtitle">Estudio de filtros automáticos</string>
+    <string name="action_pick_image">Elegir de galería</string>
+    <string name="action_apply_wallpaper">Aplicar fondo</string>
+    <string name="action_add_folder">Añadir carpeta</string>
+    <string name="action_pick_photos">Crear colección</string>
+    <string name="action_new_rule">Nueva regla</string>
+    <string name="action_new_zone">Nueva zona</string>
+    <string name="action_run_now">Cambiar ahora</string>
+    <string name="action_detect_location">Detectar ubicación</string>
+    <string name="target_home">Pantalla de inicio</string>
+    <string name="target_lock">Pantalla de bloqueo</string>
+    <string name="target_both">Ambas pantallas</string>
+    <string name="msg_wallpaper_applied">Fondo aplicado correctamente</string>
+    <string name="msg_wallpaper_error">No se pudo aplicar el fondo</string>
+    <string name="msg_folder_added">Carpeta conectada</string>
+    <string name="msg_location_denied">Permite la ubicación para detectar tu zona actual automáticamente</string>
+    <string name="msg_no_images_in_rule">No hay imágenes disponibles en las carpetas de la regla activa</string>
+    <string name="desc_wallpaper_preview">Vista previa del fondo de pantalla con filtro aplicado</string>
+    <string name="desc_folder_cover">Portada de carpeta de imágenes</string>
+    <string name="desc_app_icon">Icono de LumaFondo</string>
+</resources>
