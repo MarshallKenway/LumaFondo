@@ -29,6 +29,7 @@ import com.example.engine.WallpaperApplier
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -90,6 +91,7 @@ class LumaFondoViewModel(application: Application) : AndroidViewModel(applicatio
     private val _isRunningAutoChange = MutableStateFlow(false)
 
     private var previewRenderJob: Job? = null
+    private var filterSaveJob: Job? = null
 
     private val combinedCore = combine(
         repository.folders,
@@ -139,7 +141,12 @@ class LumaFondoViewModel(application: Application) : AndroidViewModel(applicatio
     val activeFolderImages: StateFlow<List<FolderImageEntity>> = appState
         .map { state ->
             val validIds = state.folders.map { it.id }.toSet()
-            val selected = state.settings.activeFolderIds.filter { validIds.contains(it) }
+            val rawSelected = if (state.settings.separateHomeLockFolders) {
+                state.settings.homeFolderIds + state.settings.lockFolderIds
+            } else {
+                state.settings.activeFolderIds
+            }
+            val selected = rawSelected.filter { validIds.contains(it) }
             val zone = state.activeEvaluation?.activeZone
             if (zone != null) {
                 val blocked = RuleEvaluator.parseFolderIds(zone.blockedFolderIdsCsv).toSet()
@@ -163,13 +170,21 @@ class LumaFondoViewModel(application: Application) : AndroidViewModel(applicatio
 
     init {
         viewModelScope.launch {
+            val saved = repository.getCurrentSettings()
+            _studioState.update { state ->
+                state.copy(
+                    target = saved.defaultTarget,
+                    filterParams = saved.customFilterParams
+                )
+            }
+            renderFilteredPreview()
             repository.syncSchedulerIfNeeded()
         }
         viewModelScope.launch {
             activeFolderImages.collect { images ->
                 if (_studioState.value.selectedUri.isBlank() && images.isNotEmpty()) {
                     val first = images.first()
-                    selectImage(first.imageUri, first.displayName, WallpaperFilterPreset.AUTO_SMART)
+                    selectImage(first.imageUri, first.displayName, suggestedPreset = null)
                 }
             }
         }
@@ -198,9 +213,65 @@ class LumaFondoViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    fun applyRandomFromActiveSelection() {
+    fun setSeparateHomeLockFolders(enabled: Boolean) {
         viewModelScope.launch {
-            val result = repository.applyRandomFromActiveSelection()
+            repository.setSeparateHomeLockFolders(enabled)
+            _messages.tryEmit(
+                if (enabled) {
+                    "Carpetas independientes activadas para Inicio y Bloqueo"
+                } else {
+                    "Inicio y Bloqueo volverán a compartir carpetas"
+                }
+            )
+        }
+    }
+
+    fun toggleHomeFolder(folder: FolderEntity) {
+        viewModelScope.launch { repository.toggleHomeFolder(folder.id) }
+    }
+
+    fun toggleLockFolder(folder: FolderEntity) {
+        viewModelScope.launch { repository.toggleLockFolder(folder.id) }
+    }
+
+    fun selectAllForTarget(target: WallpaperTarget) {
+        viewModelScope.launch {
+            val allIds = appState.value.folders.map { it.id }.toSet()
+            when (target) {
+                WallpaperTarget.HOME -> repository.setHomeFolderIds(allIds)
+                WallpaperTarget.LOCK -> repository.setLockFolderIds(allIds)
+                WallpaperTarget.BOTH -> repository.setActiveFolderIds(allIds)
+            }
+            if (allIds.isNotEmpty()) {
+                val label = when (target) {
+                    WallpaperTarget.HOME -> "Inicio"
+                    WallpaperTarget.LOCK -> "Bloqueo"
+                    WallpaperTarget.BOTH -> "ambas pantallas"
+                }
+                _messages.tryEmit("Todas las carpetas seleccionadas para $label (${allIds.size})")
+            }
+        }
+    }
+
+    fun clearForTarget(target: WallpaperTarget) {
+        viewModelScope.launch {
+            when (target) {
+                WallpaperTarget.HOME -> repository.setHomeFolderIds(emptySet())
+                WallpaperTarget.LOCK -> repository.setLockFolderIds(emptySet())
+                WallpaperTarget.BOTH -> repository.setActiveFolderIds(emptySet())
+            }
+            val label = when (target) {
+                WallpaperTarget.HOME -> "Inicio"
+                WallpaperTarget.LOCK -> "Bloqueo"
+                WallpaperTarget.BOTH -> "ambas pantallas"
+            }
+            _messages.tryEmit("Selección de $label limpiada")
+        }
+    }
+
+    fun applyRandomFromActiveSelection(targetOverride: WallpaperTarget? = null) {
+        viewModelScope.launch {
+            val result = repository.applyRandomFromActiveSelection(targetOverride)
             result.onSuccess { title ->
                 _messages.tryEmit("Siguiente fondo aplicado: \"$title\"")
             }.onFailure { err ->
@@ -221,7 +292,7 @@ class LumaFondoViewModel(application: Application) : AndroidViewModel(applicatio
             val title = withContext(Dispatchers.IO) {
                 SafFolderScanner.getDisplayNameForUri(app, uri)
             }
-            selectImage(uri.toString(), title, WallpaperFilterPreset.AUTO_SMART)
+            selectImage(uri.toString(), title, suggestedPreset = null)
         }
     }
 
@@ -265,31 +336,48 @@ class LumaFondoViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun selectPreset(preset: WallpaperFilterPreset) {
+        val updated = FilterParams(preset = preset, intensity = 1f)
         _studioState.update {
             it.copy(
-                filterParams = FilterParams(preset = preset, intensity = 1f),
+                filterParams = updated,
                 compareOriginal = false
             )
         }
+        persistFilterParams(updated, debounce = false)
         renderFilteredPreview()
     }
 
     fun updateFilterParams(transform: (FilterParams) -> FilterParams) {
+        val updated = transform(_studioState.value.filterParams)
         _studioState.update {
-            it.copy(filterParams = transform(it.filterParams), compareOriginal = false)
+            it.copy(filterParams = updated, compareOriginal = false)
         }
+        persistFilterParams(updated, debounce = true)
         renderFilteredPreview()
     }
 
     fun resetAdjustments() {
+        val updated = FilterParams(preset = _studioState.value.filterParams.preset, intensity = 1f)
         _studioState.update {
-            it.copy(filterParams = FilterParams(preset = it.filterParams.preset, intensity = 1f))
+            it.copy(filterParams = updated)
         }
+        persistFilterParams(updated, debounce = false)
         renderFilteredPreview()
     }
 
     fun setTarget(target: WallpaperTarget) {
         _studioState.update { it.copy(target = target) }
+        viewModelScope.launch {
+            repository.setDefaultTarget(target)
+        }
+    }
+
+    private fun persistFilterParams(params: FilterParams, debounce: Boolean) {
+        filterSaveJob?.cancel()
+        filterSaveJob = viewModelScope.launch {
+            if (debounce) delay(180L)
+            repository.setCustomFilterParams(params)
+        }
     }
 
     fun setShowLockPreview(lock: Boolean) {
@@ -322,6 +410,9 @@ class LumaFondoViewModel(application: Application) : AndroidViewModel(applicatio
         val state = _studioState.value
         if (state.selectedUri.isBlank() || state.isApplying) return
         viewModelScope.launch {
+            filterSaveJob?.cancel()
+            repository.setDefaultTarget(state.target)
+            repository.setCustomFilterParams(state.filterParams)
             _studioState.update { it.copy(isApplying = true) }
             val result = repository.applyManualWallpaper(
                 uriString = state.selectedUri,
@@ -508,7 +599,7 @@ class LumaFondoViewModel(application: Application) : AndroidViewModel(applicatio
         viewModelScope.launch {
             repository.setAutoRotate(enabled)
             val s = appState.value.settings
-            val intervalLabel = RotationInterval.fromMinutes(s.rotationIntervalMinutes).label
+            val intervalLabel = RotationInterval.fromSeconds(s.rotationIntervalSeconds).label
             val message = if (!enabled) {
                 "Rotación automática desactivada"
             } else if (s.onlyWhileScreenOn) {
@@ -520,10 +611,10 @@ class LumaFondoViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    fun setRotationInterval(minutes: Long) {
+    fun setRotationIntervalSeconds(seconds: Long) {
         viewModelScope.launch {
-            repository.setRotationInterval(minutes)
-            val label = RotationInterval.fromMinutes(minutes).label
+            repository.setRotationIntervalSeconds(seconds)
+            val label = RotationInterval.fromSeconds(seconds).label
             _messages.tryEmit("Intervalo actualizado: cada $label")
         }
     }

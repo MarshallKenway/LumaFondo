@@ -146,7 +146,7 @@ fun SettingsScreen(
 
             // New clean automatic rotation card
             item {
-                val activeInterval = RotationInterval.fromMinutes(s.rotationIntervalMinutes)
+                val activeInterval = RotationInterval.fromSeconds(s.rotationIntervalSeconds)
                 Surface(
                     shape = RoundedCornerShape(22.dp),
                     color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -196,21 +196,21 @@ fun SettingsScreen(
                                 verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 RotationInterval.entries.forEach { interval ->
-                                    val selected = s.rotationIntervalMinutes == interval.minutes
+                                    val selected = s.rotationIntervalSeconds == interval.seconds
                                     FilterChip(
                                         selected = selected,
                                         onClick = {
                                             if (s.autoRotateEnabled && s.onlyWhileScreenOn) {
                                                 requestNotificationsIfNeeded()
                                             }
-                                            onSetRotationInterval(interval.minutes)
+                                            onSetRotationInterval(interval.seconds)
                                         },
                                         label = { Text(interval.label, maxLines = 1) },
-                                        modifier = Modifier.testTag("interval_chip_${interval.minutes}")
+                                        modifier = Modifier.testTag("interval_chip_${interval.seconds}")
                                     )
                                 }
                             }
-                            if (!s.onlyWhileScreenOn && s.rotationIntervalMinutes < 15L) {
+                            if (!s.onlyWhileScreenOn && s.rotationIntervalSeconds < 900L) {
                                 Text(
                                     text = "Con la pantalla apagada, Android usa un mínimo de 15 min en segundo plano. Activa «Solo con pantalla encendida» para usar ${activeInterval.label}.",
                                     style = MaterialTheme.typography.bodySmall,

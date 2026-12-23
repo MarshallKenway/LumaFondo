@@ -33,6 +33,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AspectRatio
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Compare
 import androidx.compose.material.icons.rounded.Crop
 import androidx.compose.material.icons.rounded.ExpandLess
@@ -47,11 +48,13 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Smartphone
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Wallpaper
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -81,6 +84,7 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.example.data.local.FolderImageEntity
 import com.example.data.model.FilterParams
+import com.example.data.model.RotationInterval
 import com.example.data.model.TimeOfDayPhase
 import com.example.data.model.WallpaperFilterPreset
 import com.example.data.model.WallpaperScaleMode
@@ -116,6 +120,7 @@ fun StudioScreen(
     modifier: Modifier = Modifier
 ) {
     var showFineAdjustments by remember { mutableStateOf(false) }
+    var showSavedConfigDialog by remember { mutableStateOf(false) }
 
     val pickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
@@ -125,8 +130,19 @@ fun StudioScreen(
         }
     }
 
-    val selectedFolders = remember(appState.folders, appState.settings.activeFolderIds) {
-        appState.folders.filter { appState.settings.activeFolderIds.contains(it.id) }
+    val selectedFolders = remember(
+        appState.folders,
+        appState.settings.separateHomeLockFolders,
+        appState.settings.activeFolderIds,
+        appState.settings.homeFolderIds,
+        appState.settings.lockFolderIds
+    ) {
+        val ids = if (appState.settings.separateHomeLockFolders) {
+            appState.settings.homeFolderIds + appState.settings.lockFolderIds
+        } else {
+            appState.settings.activeFolderIds
+        }
+        appState.folders.filter { ids.contains(it.id) }
     }
 
     val currentPhase = appState.activeEvaluation?.timePhase ?: TimeOfDayPhase.current()
@@ -201,21 +217,48 @@ fun StudioScreen(
                         }
                     }
 
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        appState.activeEvaluation?.activeZone?.let { zone ->
+                    Column(
+                        horizontalAlignment = Alignment.End
+                    ) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            appState.activeEvaluation?.activeZone?.let { zone ->
+                                StatusPill(
+                                    text = zone.name,
+                                    icon = Icons.Rounded.LocationOn,
+                                    containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+                                )
+                            }
                             StatusPill(
-                                text = zone.name,
-                                icon = Icons.Rounded.LocationOn,
-                                containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                                contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+                                text = currentPhase.label,
+                                icon = phaseIcon(currentPhase),
+                                containerColor = phaseAccent.copy(alpha = 0.18f),
+                                contentColor = phaseAccent
                             )
                         }
-                        StatusPill(
-                            text = currentPhase.label,
-                            icon = phaseIcon(currentPhase),
-                            containerColor = phaseAccent.copy(alpha = 0.18f),
-                            contentColor = phaseAccent
-                        )
+                        IconButton(
+                            onClick = { showSavedConfigDialog = true },
+                            modifier = Modifier.testTag("saved_config_icon_button")
+                        ) {
+                            Surface(
+                                modifier = Modifier.size(26.dp),
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.primaryContainer,
+                                border = BorderStroke(
+                                    width = 1.dp,
+                                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+                                )
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.CheckCircle,
+                                        contentDescription = "Ver configuración guardada",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -624,6 +667,110 @@ fun StudioScreen(
                 }
             }
         }
+    }
+
+    if (showSavedConfigDialog) {
+        val s = appState.settings
+        val dims = s.sizeMode.computeDimensions(appState.screenWidthPx, appState.screenHeightPx)
+        val intervalLabel = RotationInterval.fromSeconds(s.rotationIntervalSeconds).label
+        val params = studioState.filterParams
+        val customAdjustments = buildList {
+            if (params.intensity != 1f) add("Intensidad ${(params.intensity * 100).toInt()}%")
+            if (params.brightness != 0f) add(String.format("Brillo %+d", (params.brightness * 100).toInt()))
+            if (params.contrast != 0f) add(String.format("Contraste %+d", (params.contrast * 100).toInt()))
+            if (params.saturation != 0f) add(String.format("Saturación %+d", (params.saturation * 100).toInt()))
+            if (params.warmth != 0f) add(String.format("Calidez %+d", (params.warmth * 100).toInt()))
+            if (params.blur != 0f) add("Desenfoque ${(params.blur * 100).toInt()}%")
+            if (params.vignette != 0f) add("Viñeta ${(params.vignette * 100).toInt()}%")
+        }
+
+        AlertDialog(
+            onDismissRequest = { showSavedConfigDialog = false },
+            icon = {
+                Icon(
+                    imageVector = Icons.Rounded.CheckCircle,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary
+                )
+            },
+            title = { Text("Configuración guardada") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Esta combinación se aplica en tus cambios manuales, automáticos y en el widget hasta que la modifiques.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    SavedConfigDetailRow(
+                        label = "Formato",
+                        value = "${s.scaleMode.label} — ${s.scaleMode.shortDesc}"
+                    )
+                    SavedConfigDetailRow(
+                        label = "Tamaño",
+                        value = "${s.sizeMode.title} (${dims.formatLabel()})"
+                    )
+                    SavedConfigDetailRow(
+                        label = "Pantalla",
+                        value = studioState.target.label
+                    )
+                    if (s.separateHomeLockFolders) {
+                        val validIds = appState.folders.map { it.id }.toSet()
+                        val homeCount = s.homeFolderIds.count { validIds.contains(it) }
+                        val lockCount = s.lockFolderIds.count { validIds.contains(it) }
+                        SavedConfigDetailRow(
+                            label = "Carpetas",
+                            value = "Inicio ($homeCount) · Bloqueo ($lockCount)"
+                        )
+                    }
+                    SavedConfigDetailRow(
+                        label = "Filtro de color",
+                        value = "${params.preset.label} — ${params.preset.shortDesc}"
+                    )
+                    if (customAdjustments.isNotEmpty()) {
+                        SavedConfigDetailRow(
+                            label = "Ajustes finos",
+                            value = customAdjustments.joinToString(" · ")
+                        )
+                    }
+                    SavedConfigDetailRow(
+                        label = "Rotación automática",
+                        value = when {
+                            !s.autoRotateEnabled -> "Desactivada"
+                            s.onlyWhileScreenOn -> "Cada $intervalLabel (solo pantalla encendida)"
+                            else -> "Cada $intervalLabel (siempre activa)"
+                        }
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = { showSavedConfigDialog = false },
+                    modifier = Modifier.testTag("dismiss_saved_config_dialog_button")
+                ) {
+                    Text("Entendido")
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun SavedConfigDetailRow(
+    label: String,
+    value: String
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.primary
+        )
+        Text(
+            text = value,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurface
+        )
     }
 }
 

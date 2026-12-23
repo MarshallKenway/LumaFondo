@@ -31,8 +31,9 @@ class WallpaperRotationWorker(
                 return Result.success()
             }
         }
+        val locationStale = System.currentTimeMillis() - settings.lastLocationTimestamp >= 30L * 60L * 1000L
         val outcome = app.repository.runAutomaticChange(
-            refreshLocation = !settings.powerSaverDisableGps
+            refreshLocation = !settings.powerSaverDisableGps && locationStale
         )
         return if (outcome.isSuccess) Result.success() else Result.retry()
     }
@@ -44,11 +45,11 @@ object RotationScheduler {
     fun syncSchedule(
         context: Context,
         enabled: Boolean,
-        intervalMinutes: Long,
+        intervalSeconds: Long,
         onlyWhileScreenOn: Boolean
     ) {
         val workManager = WorkManager.getInstance(context)
-        if (!enabled || intervalMinutes <= 0L) {
+        if (!enabled || intervalSeconds <= 0L) {
             workManager.cancelUniqueWork(WORK_NAME)
             ScreenWatchService.stop(context)
             return
@@ -61,7 +62,7 @@ object RotationScheduler {
         } else {
             // Background periodic schedule via WorkManager (OS minimum: 15 min)
             ScreenWatchService.stop(context)
-            val safeMinutes = intervalMinutes.coerceAtLeast(15L)
+            val safeMinutes = ((intervalSeconds + 59L) / 60L).coerceAtLeast(15L)
             val request = PeriodicWorkRequestBuilder<WallpaperRotationWorker>(
                 safeMinutes,
                 TimeUnit.MINUTES

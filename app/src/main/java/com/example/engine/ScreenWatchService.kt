@@ -39,14 +39,22 @@ class ScreenWatchService : Service() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var receiverRegistered = false
     private var timerJob: Job? = null
-    private var activeIntervalMinutes: Long = -1L
+    private var activeIntervalSeconds: Long = -1L
+    private var lastNotificationText: String? = null
+    private var lastEventSyncMs: Long = 0L
 
     private val screenReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             val action = intent?.action ?: return
             when (action) {
                 Intent.ACTION_SCREEN_OFF -> cancelTimer()
-                Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> syncState()
+                Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> {
+                    val now = android.os.SystemClock.elapsedRealtime()
+                    if (now - lastEventSyncMs >= 1_000L) {
+                        lastEventSyncMs = now
+                        syncState()
+                    }
+                }
             }
         }
     }
@@ -81,14 +89,14 @@ class ScreenWatchService : Service() {
             val settings = app.repository.getCurrentSettings()
             if (!settings.autoRotateEnabled ||
                 !settings.onlyWhileScreenOn ||
-                settings.rotationIntervalMinutes <= 0L
+                settings.rotationIntervalSeconds <= 0L
             ) {
                 cancelTimer()
                 stopSelf()
                 return@launch
             }
 
-            val intervalLabel = RotationInterval.fromMinutes(settings.rotationIntervalMinutes).label
+            val intervalLabel = RotationInterval.fromSeconds(settings.rotationIntervalSeconds).label
             val isActiveNow = isScreenOnAndUnlocked()
             val statusText = if (isActiveNow) {
                 "Cambia cada $intervalLabel · pantalla encendida"
@@ -98,20 +106,20 @@ class ScreenWatchService : Service() {
             updateNotification(statusText)
 
             if (isActiveNow) {
-                startOrRestartTimer(app, settings.rotationIntervalMinutes)
+                startOrRestartTimer(app, settings.rotationIntervalSeconds)
             } else {
                 cancelTimer()
             }
         }
     }
 
-    private fun startOrRestartTimer(app: LumaFondoApp, intervalMinutes: Long) {
-        val safeMinutes = intervalMinutes.coerceAtLeast(1L)
-        if (timerJob?.isActive == true && activeIntervalMinutes == safeMinutes) return
+    private fun startOrRestartTimer(app: LumaFondoApp, intervalSeconds: Long) {
+        val safeSeconds = intervalSeconds.coerceAtLeast(60L)
+        if (timerJob?.isActive == true && activeIntervalSeconds == safeSeconds) return
         cancelTimer()
-        activeIntervalMinutes = safeMinutes
+        activeIntervalSeconds = safeSeconds
         timerJob = serviceScope.launch {
-            val delayMs = safeMinutes * 60_000L
+            val delayMs = safeSeconds * 1_000L
             while (isActive) {
                 delay(delayMs)
                 val settings = app.repository.getCurrentSettings()
@@ -122,13 +130,12 @@ class ScreenWatchService : Service() {
                 if (!isScreenOnAndUnlocked()) {
                     break
                 }
-                if (settings.rotationIntervalMinutes.coerceAtLeast(1L) != safeMinutes) {
-                    startOrRestartTimer(app, settings.rotationIntervalMinutes)
+                if (settings.rotationIntervalSeconds.coerceAtLeast(60L) != safeSeconds) {
+                    startOrRestartTimer(app, settings.rotationIntervalSeconds)
                     break
                 }
-                app.repository.runAutomaticChange(
-                    refreshLocation = !settings.powerSaverDisableGps
-                )
+                // Never wake the GPS radio on short screen-on timer ticks to avoid heating and battery drain
+                app.repository.runAutomaticChange(refreshLocation = false)
             }
         }
     }
@@ -136,7 +143,7 @@ class ScreenWatchService : Service() {
     private fun cancelTimer() {
         timerJob?.cancel()
         timerJob = null
-        activeIntervalMinutes = -1L
+        activeIntervalSeconds = -1L
     }
 
     private fun isScreenOnAndUnlocked(): Boolean {
@@ -165,6 +172,8 @@ class ScreenWatchService : Service() {
     }
 
     private fun updateNotification(contentText: String) {
+        if (contentText == lastNotificationText) return
+        lastNotificationText = contentText
         try {
             val manager = getSystemService(NotificationManager::class.java)
             manager?.notify(NOTIFICATION_ID, buildNotification(contentText))

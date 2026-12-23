@@ -62,7 +62,7 @@ object WallpaperApplier {
                 BitmapFactory.decodeResource(context.resources, resId, bounds)
                 val opts = BitmapFactory.Options().apply {
                     inSampleSize = calculateInSampleSize(bounds.outWidth, bounds.outHeight, maxDimension)
-                    inPreferredConfig = Bitmap.Config.ARGB_8888
+                    inPreferredConfig = Bitmap.Config.RGB_565
                 }
                 BitmapFactory.decodeResource(context.resources, resId, opts)
             } else {
@@ -72,7 +72,7 @@ object WallpaperApplier {
                 }
                 val opts = BitmapFactory.Options().apply {
                     inSampleSize = calculateInSampleSize(bounds.outWidth, bounds.outHeight, maxDimension)
-                    inPreferredConfig = Bitmap.Config.ARGB_8888
+                    inPreferredConfig = Bitmap.Config.RGB_565
                 }
                 context.contentResolver.openInputStream(uri)?.use { stream ->
                     BitmapFactory.decodeStream(stream, null, opts)
@@ -87,6 +87,40 @@ object WallpaperApplier {
      * Renders the source bitmap onto a canvas sized to [targetWidth] x [targetHeight]
      * using the selected [scaleMode]: Rellenar (crop), Ajustar (fit with dark framing), or Estirar (stretch).
      */
+    fun computeDestinationRect(
+        srcWidth: Int,
+        srcHeight: Int,
+        targetWidth: Int,
+        targetHeight: Int,
+        scaleMode: WallpaperScaleMode
+    ): RectF {
+        val srcW = srcWidth.toFloat().coerceAtLeast(1f)
+        val srcH = srcHeight.toFloat().coerceAtLeast(1f)
+        val dstW = targetWidth.toFloat().coerceAtLeast(1f)
+        val dstH = targetHeight.toFloat().coerceAtLeast(1f)
+        return when (scaleMode) {
+            WallpaperScaleMode.FILL -> {
+                val scale = max(dstW / srcW, dstH / srcH)
+                val drawW = srcW * scale
+                val drawH = srcH * scale
+                val left = (dstW - drawW) / 2f
+                val top = (dstH - drawH) / 2f
+                RectF(left, top, left + drawW, top + drawH)
+            }
+            WallpaperScaleMode.FIT -> {
+                val scale = min(dstW / srcW, dstH / srcH)
+                val drawW = srcW * scale
+                val drawH = srcH * scale
+                val left = (dstW - drawW) / 2f
+                val top = (dstH - drawH) / 2f
+                RectF(left, top, left + drawW, top + drawH)
+            }
+            WallpaperScaleMode.STRETCH -> {
+                RectF(0f, 0f, dstW, dstH)
+            }
+        }
+    }
+
     fun composeBitmapForCanvas(
         source: Bitmap,
         targetWidth: Int,
@@ -95,41 +129,15 @@ object WallpaperApplier {
     ): Bitmap {
         val safeW = targetWidth.coerceAtLeast(1)
         val safeH = targetHeight.coerceAtLeast(1)
-        val output = Bitmap.createBitmap(safeW, safeH, Bitmap.Config.ARGB_8888)
+        val output = Bitmap.createBitmap(safeW, safeH, Bitmap.Config.RGB_565)
         val canvas = Canvas(output)
         val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-
-        val srcW = source.width.toFloat()
-        val srcH = source.height.toFloat()
-        val dstW = safeW.toFloat()
-        val dstH = safeH.toFloat()
-
-        when (scaleMode) {
-            WallpaperScaleMode.FILL -> {
-                val scale = max(dstW / srcW, dstH / srcH)
-                val drawW = srcW * scale
-                val drawH = srcH * scale
-                val left = (dstW - drawW) / 2f
-                val top = (dstH - drawH) / 2f
-                val dstRect = RectF(left, top, left + drawW, top + drawH)
-                canvas.drawBitmap(source, Rect(0, 0, source.width, source.height), dstRect, paint)
-            }
-            WallpaperScaleMode.FIT -> {
-                // Dark gallery background so fitted photos blend seamlessly without harsh white bars
-                canvas.drawColor(Color.parseColor("#0C0F16"))
-                val scale = min(dstW / srcW, dstH / srcH)
-                val drawW = srcW * scale
-                val drawH = srcH * scale
-                val left = (dstW - drawW) / 2f
-                val top = (dstH - drawH) / 2f
-                val dstRect = RectF(left, top, left + drawW, top + drawH)
-                canvas.drawBitmap(source, Rect(0, 0, source.width, source.height), dstRect, paint)
-            }
-            WallpaperScaleMode.STRETCH -> {
-                val dstRect = RectF(0f, 0f, dstW, dstH)
-                canvas.drawBitmap(source, Rect(0, 0, source.width, source.height), dstRect, paint)
-            }
+        if (scaleMode == WallpaperScaleMode.FIT) {
+            // Dark gallery background so fitted photos blend seamlessly without harsh white bars
+            canvas.drawColor(Color.parseColor("#0C0F16"))
         }
+        val dstRect = computeDestinationRect(source.width, source.height, safeW, safeH, scaleMode)
+        canvas.drawBitmap(source, Rect(0, 0, source.width, source.height), dstRect, paint)
         return output
     }
 
@@ -146,25 +154,35 @@ object WallpaperApplier {
         runCatching {
             val (screenW, screenH) = getRealScreenResolution(context)
             val dims = sizeMode.computeDimensions(screenW, screenH)
-            // Keep safe memory ceiling on very high-res devices while preserving exact aspect ratio
-            val maxDim = max(dims.width, dims.height).coerceIn(1080, 2800)
+            // Keep safe memory/thermal ceiling while preserving crisp wallpaper detail
+            val maxDim = max(dims.width, dims.height).coerceIn(1080, 2400)
             val raw = decodeBitmapFromUri(context, uriString, maxDim)
                 ?: throw IllegalStateException("No se pudo abrir la imagen")
-            var filtered: Bitmap? = null
             var composed: Bitmap? = null
             val manager = WallpaperManager.getInstance(context)
             try {
-                filtered = ImageFilterEngine.applyFilter(
+                val safeW = dims.width.coerceAtLeast(1)
+                val safeH = dims.height.coerceAtLeast(1)
+                // Single RGB_565 output bitmap eliminates full-resolution intermediate allocations
+                composed = Bitmap.createBitmap(safeW, safeH, Bitmap.Config.RGB_565)
+                val canvas = Canvas(composed)
+                if (scaleMode == WallpaperScaleMode.FIT) {
+                    canvas.drawColor(Color.parseColor("#0C0F16"))
+                }
+                val dstRect = computeDestinationRect(
+                    srcWidth = raw.width,
+                    srcHeight = raw.height,
+                    targetWidth = safeW,
+                    targetHeight = safeH,
+                    scaleMode = scaleMode
+                )
+                ImageFilterEngine.drawFilteredBitmapToCanvas(
+                    canvas = canvas,
                     source = raw,
+                    dstRect = dstRect,
                     params = filterParams,
                     autoTimeFilterEnabled = autoTimeFilterEnabled,
                     nightDimEnabled = nightDimEnabled
-                )
-                composed = composeBitmapForCanvas(
-                    source = filtered,
-                    targetWidth = dims.width,
-                    targetHeight = dims.height,
-                    scaleMode = scaleMode
                 )
 
                 // Suggest desired dimensions to launcher when scrollable or exact full screen
@@ -184,8 +202,7 @@ object WallpaperApplier {
                     manager.setBitmap(composed)
                 }
             } finally {
-                if (composed != null && composed !== filtered && composed !== raw) composed.recycle()
-                if (filtered != null && filtered !== raw) filtered.recycle()
+                if (composed != null && composed !== raw) composed.recycle()
                 raw.recycle()
             }
             Unit
@@ -196,7 +213,7 @@ object WallpaperApplier {
         var sampleSize = 1
         val largest = max(width, height)
         if (largest <= 0) return 1
-        while (largest / sampleSize > maxDim * 1.4f) {
+        while (largest / sampleSize > maxDim * 1.15f) {
             sampleSize *= 2
         }
         return sampleSize

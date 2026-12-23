@@ -7,7 +7,10 @@ import android.graphics.ColorMatrix
 import android.graphics.ColorMatrixColorFilter
 import android.graphics.Paint
 import android.graphics.RadialGradient
+import android.graphics.Rect
+import android.graphics.RectF
 import android.graphics.Shader
+import kotlin.math.abs
 import com.example.data.model.FilterParams
 import com.example.data.model.TimeOfDayPhase
 import com.example.data.model.WallpaperFilterPreset
@@ -162,6 +165,84 @@ object ImageFilterEngine {
         return toneMatrix
     }
 
+    fun isIdentity(resolved: ResolvedFilter): Boolean {
+        return abs(resolved.brightness) < 0.01f &&
+            abs(resolved.contrast - 1f) < 0.01f &&
+            abs(resolved.saturation - 1f) < 0.01f &&
+            abs(resolved.warmth) < 0.01f &&
+            resolved.blur <= 0.02f &&
+            resolved.vignette <= 0.02f &&
+            abs(resolved.tintR - 1f) < 0.01f &&
+            abs(resolved.tintG - 1f) < 0.01f &&
+            abs(resolved.tintB - 1f) < 0.01f &&
+            abs(resolved.fadeBlack) < 0.5f
+    }
+
+    /**
+     * Draws [source] directly into [dstRect] on [canvas] with color filter, optional downscaled
+     * blur, and vignette applied in a single pass — avoiding a full-resolution intermediate bitmap.
+     */
+    fun drawFilteredBitmapToCanvas(
+        canvas: Canvas,
+        source: Bitmap,
+        dstRect: RectF,
+        params: FilterParams,
+        autoTimeFilterEnabled: Boolean = true,
+        nightDimEnabled: Boolean = true,
+        hourOfDay: Int = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+    ) {
+        val resolved = resolveEffectiveParams(
+            source = source,
+            params = params,
+            autoTimeFilterEnabled = autoTimeFilterEnabled,
+            nightDimEnabled = nightDimEnabled,
+            hourOfDay = hourOfDay
+        )
+
+        val base = if (resolved.blur > 0.02f) {
+            fastBlur(
+                source = source,
+                radius = (resolved.blur * 12f).roundToInt().coerceIn(1, 10),
+                upscaleToSource = false
+            )
+        } else {
+            source
+        }
+
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+        if (!isIdentity(resolved)) {
+            paint.colorFilter = ColorMatrixColorFilter(buildColorMatrix(resolved))
+        }
+        val srcRect = Rect(0, 0, base.width, base.height)
+        canvas.drawBitmap(base, srcRect, dstRect, paint)
+
+        if (resolved.vignette > 0.02f) {
+            val canvasW = canvas.width.toFloat()
+            val canvasH = canvas.height.toFloat()
+            val radius = max(canvasW, canvasH) * 0.72f
+            val alpha = (resolved.vignette * 190f).roundToInt().coerceIn(0, 210)
+            val vigPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                shader = RadialGradient(
+                    canvasW * 0.5f,
+                    canvasH * 0.48f,
+                    radius,
+                    intArrayOf(
+                        Color.TRANSPARENT,
+                        Color.argb((alpha * 0.25f).roundToInt(), 0, 0, 0),
+                        Color.argb(alpha, 0, 0, 0)
+                    ),
+                    floatArrayOf(0.32f, 0.70f, 1.0f),
+                    Shader.TileMode.CLAMP
+                )
+            }
+            canvas.drawRect(0f, 0f, canvasW, canvasH, vigPaint)
+        }
+
+        if (base !== source) {
+            base.recycle()
+        }
+    }
+
     fun applyFilter(
         source: Bitmap,
         params: FilterParams,
@@ -178,19 +259,29 @@ object ImageFilterEngine {
         )
 
         val base = if (resolved.blur > 0.02f) {
-            fastBlur(source, (resolved.blur * 18f).roundToInt().coerceIn(1, 20))
+            fastBlur(
+                source = source,
+                radius = (resolved.blur * 12f).roundToInt().coerceIn(1, 10),
+                upscaleToSource = false
+            )
         } else {
             source
         }
 
-        val width = base.width
-        val height = base.height
+        val width = source.width
+        val height = source.height
         val output = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(output)
-        val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
-            colorFilter = ColorMatrixColorFilter(buildColorMatrix(resolved))
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+        if (!isIdentity(resolved)) {
+            paint.colorFilter = ColorMatrixColorFilter(buildColorMatrix(resolved))
         }
-        canvas.drawBitmap(base, 0f, 0f, paint)
+        canvas.drawBitmap(
+            base,
+            Rect(0, 0, base.width, base.height),
+            RectF(0f, 0f, width.toFloat(), height.toFloat()),
+            paint
+        )
 
         if (resolved.vignette > 0.02f) {
             val radius = max(width, height) * 0.72f
@@ -219,8 +310,8 @@ object ImageFilterEngine {
     }
 
     fun estimateAverageLuminance(bitmap: Bitmap): Float {
-        val stepX = max(1, bitmap.width / 24)
-        val stepY = max(1, bitmap.height / 24)
+        val stepX = max(1, bitmap.width / 16)
+        val stepY = max(1, bitmap.height / 16)
         var sum = 0.0
         var count = 0
         var y = 0
@@ -241,24 +332,37 @@ object ImageFilterEngine {
     }
 
     /**
-     * RenderScript-free smooth box blur performed on a downscaled copy for instant speed.
+     * RenderScript-free smooth box blur performed on a capped <=240px copy for low CPU/heat.
      */
-    private fun fastBlur(source: Bitmap, radius: Int): Bitmap {
-        val scale = if (max(source.width, source.height) > 600) 0.25f else 0.5f
+    private fun fastBlur(
+        source: Bitmap,
+        radius: Int,
+        upscaleToSource: Boolean = true
+    ): Bitmap {
+        val largest = max(source.width, source.height).coerceAtLeast(1)
+        val scale = min(1f, 240f / largest.toFloat())
         val smallW = max(2, (source.width * scale).roundToInt())
         val smallH = max(2, (source.height * scale).roundToInt())
-        val small = Bitmap.createScaledBitmap(source, smallW, smallH, true)
+        val scaled = Bitmap.createScaledBitmap(source, smallW, smallH, true)
+        val small = if (scaled.config == Bitmap.Config.ARGB_8888 && scaled.isMutable) {
+            scaled
+        } else {
+            val copy = scaled.copy(Bitmap.Config.ARGB_8888, true)
+            if (scaled !== source) scaled.recycle()
+            copy
+        }
 
         val w = small.width
         val h = small.height
         val pix = IntArray(w * h)
         small.getPixels(pix, 0, w, 0, 0, w, h)
-        val r = radius.coerceIn(1, 14)
+        val r = radius.coerceIn(1, 10)
 
         val temp = IntArray(w * h)
         val out = IntArray(w * h)
+        val passes = if (max(w, h) <= 180) 2 else 1
 
-        repeat(2) {
+        repeat(passes) {
             // Horizontal pass
             for (y in 0 until h) {
                 val rowOffset = y * w
@@ -318,6 +422,7 @@ object ImageFilterEngine {
         }
 
         small.setPixels(pix, 0, w, 0, 0, w, h)
+        if (!upscaleToSource) return small
         val upscaled = Bitmap.createScaledBitmap(small, source.width, source.height, true)
         if (upscaled !== small) {
             small.recycle()

@@ -36,7 +36,9 @@ import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.LocationOn
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Refresh
@@ -51,6 +53,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -58,6 +61,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -81,6 +85,7 @@ import com.example.data.local.FolderEntity
 import com.example.data.local.FolderImageEntity
 import com.example.data.model.FolderSortOrder
 import com.example.data.model.WallpaperFilterPreset
+import com.example.data.model.WallpaperTarget
 import com.example.engine.RuleEvaluator
 import com.example.ui.AppDataUiState
 import com.example.ui.components.EmptyStudioCard
@@ -96,9 +101,14 @@ fun FoldersScreen(
     onAddSafFolder: (Uri) -> Unit,
     onCreateCollection: (String, List<Uri>) -> Unit,
     onToggleActiveFolder: (FolderEntity) -> Unit,
+    onSetSeparateHomeLock: (Boolean) -> Unit,
+    onToggleHomeFolder: (FolderEntity) -> Unit,
+    onToggleLockFolder: (FolderEntity) -> Unit,
     onSelectAllFolders: () -> Unit,
     onClearActiveFolders: () -> Unit,
-    onApplyRandomSelection: () -> Unit,
+    onSelectAllForTarget: (WallpaperTarget) -> Unit,
+    onClearForTarget: (WallpaperTarget) -> Unit,
+    onApplyRandomSelection: (WallpaperTarget?) -> Unit,
     onRescanFolder: (FolderEntity) -> Unit,
     onRenameFolder: (FolderEntity, String) -> Unit,
     onSetFolderSortOrder: (FolderEntity, FolderSortOrder) -> Unit,
@@ -110,6 +120,7 @@ fun FoldersScreen(
     var pendingCollectionUris by remember { mutableStateOf<List<Uri>?>(null) }
     var renameTarget by remember { mutableStateOf<FolderEntity?>(null) }
     var inspectedFolder by remember { mutableStateOf<FolderEntity?>(null) }
+    var activeEditTarget by remember { mutableStateOf(WallpaperTarget.HOME) }
 
     val folderPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocumentTree()
@@ -145,8 +156,26 @@ fun FoldersScreen(
         activeZone?.let { RuleEvaluator.parseFolderIds(it.allowedFolderIdsCsv).toSet() } ?: emptySet()
     }
 
-    val selectedFolders = remember(appState.folders, appState.settings.activeFolderIds) {
-        appState.folders.filter { appState.settings.activeFolderIds.contains(it.id) }
+    val isSeparate = appState.settings.separateHomeLockFolders
+    val homeSelectedIds = appState.settings.homeFolderIds
+    val lockSelectedIds = appState.settings.lockFolderIds
+    val editingIds = remember(isSeparate, activeEditTarget, appState.settings.activeFolderIds, homeSelectedIds, lockSelectedIds) {
+        if (!isSeparate) {
+            appState.settings.activeFolderIds
+        } else if (activeEditTarget == WallpaperTarget.HOME) {
+            homeSelectedIds
+        } else {
+            lockSelectedIds
+        }
+    }
+    val homeCount = remember(appState.folders, homeSelectedIds) {
+        appState.folders.count { homeSelectedIds.contains(it.id) }
+    }
+    val lockCount = remember(appState.folders, lockSelectedIds) {
+        appState.folders.count { lockSelectedIds.contains(it.id) }
+    }
+    val selectedFolders = remember(appState.folders, editingIds) {
+        appState.folders.filter { editingIds.contains(it.id) }
     }
     val totalSelectedPhotos = remember(selectedFolders) {
         selectedFolders.sumOf { it.imageCount }
@@ -228,6 +257,92 @@ fun FoldersScreen(
 
             if (appState.folders.isNotEmpty()) {
                 item {
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(20.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        border = BorderStroke(
+                            width = 1.dp,
+                            color = if (isSeparate) {
+                                MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+                            } else {
+                                MaterialTheme.colorScheme.outlineVariant
+                            }
+                        )
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Carpetas independientes",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = "Elige carpetas distintas para Inicio y Bloqueo",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Switch(
+                                    checked = isSeparate,
+                                    onCheckedChange = onSetSeparateHomeLock,
+                                    modifier = Modifier.testTag("separate_home_lock_switch")
+                                )
+                            }
+
+                            if (isSeparate) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    FilterChip(
+                                        selected = activeEditTarget == WallpaperTarget.HOME,
+                                        onClick = { activeEditTarget = WallpaperTarget.HOME },
+                                        label = { Text("Inicio ($homeCount)", maxLines = 1) },
+                                        leadingIcon = {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Home,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        },
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("folder_target_home")
+                                    )
+                                    FilterChip(
+                                        selected = activeEditTarget == WallpaperTarget.LOCK,
+                                        onClick = { activeEditTarget = WallpaperTarget.LOCK },
+                                        label = { Text("Bloqueo ($lockCount)", maxLines = 1) },
+                                        leadingIcon = {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Lock,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        },
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("folder_target_lock")
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                item {
                     val allByName = selectedFolders.isNotEmpty() && selectedFolders.all {
                         FolderSortOrder.fromId(it.sortOrder) == FolderSortOrder.NAME
                     }
@@ -235,9 +350,12 @@ fun FoldersScreen(
                         selectedCount = selectedFolders.size,
                         totalPhotos = totalSelectedPhotos,
                         allByName = allByName,
+                        targetLabel = if (isSeparate) activeEditTarget.label else null,
                         activeZoneName = activeZone?.name,
                         previewUri = selectedFolders.firstOrNull { it.previewUri != null }?.previewUri,
-                        onApplyRandom = onApplyRandomSelection
+                        onApplyRandom = {
+                            onApplyRandomSelection(if (isSeparate) activeEditTarget else null)
+                        }
                     )
                 }
             }
@@ -245,10 +363,10 @@ fun FoldersScreen(
             item {
                 SectionHeader(
                     title = "Tus carpetas (${appState.folders.size})",
-                    subtitle = if (appState.folders.isEmpty()) {
-                        "Sin carpetas conectadas todavía"
-                    } else {
-                        "Marca las que quieras usar para el fondo aleatorio"
+                    subtitle = when {
+                        appState.folders.isEmpty() -> "Sin carpetas conectadas todavía"
+                        isSeparate -> "Editando selección de ${activeEditTarget.label}"
+                        else -> "Marca las que quieras usar para el fondo aleatorio"
                     },
                     trailing = if (appState.folders.size >= 2) {
                         {
@@ -256,7 +374,15 @@ fun FoldersScreen(
                                 val allSelected = selectedFolders.size == appState.folders.size
                                 TextButton(
                                     onClick = {
-                                        if (allSelected) onClearActiveFolders() else onSelectAllFolders()
+                                        if (isSeparate) {
+                                            if (allSelected) {
+                                                onClearForTarget(activeEditTarget)
+                                            } else {
+                                                onSelectAllForTarget(activeEditTarget)
+                                            }
+                                        } else {
+                                            if (allSelected) onClearActiveFolders() else onSelectAllFolders()
+                                        }
                                     },
                                     modifier = Modifier.testTag("toggle_all_folders_button")
                                 ) {
@@ -292,12 +418,34 @@ fun FoldersScreen(
                         zoneBlockedIds.contains(folder.id) ||
                             (activeZone.restrictToAllowed && !zoneAllowedIds.contains(folder.id))
                         )
+                    val inHome = homeSelectedIds.contains(folder.id)
+                    val inLock = lockSelectedIds.contains(folder.id)
+                    val isSelected = if (isSeparate) {
+                        if (activeEditTarget == WallpaperTarget.HOME) inHome else inLock
+                    } else {
+                        appState.settings.activeFolderIds.contains(folder.id)
+                    }
                     UserFolderCard(
                         folder = folder,
-                        isSelected = appState.settings.activeFolderIds.contains(folder.id),
+                        isSelected = isSelected,
+                        isSeparateMode = isSeparate,
+                        inHome = inHome,
+                        inLock = inLock,
                         blockedInZoneName = if (isBlockedInZone) activeZone?.name else null,
                         rulesCount = ruleCountByFolderId[folder.id] ?: 0,
-                        onToggleSelect = { onToggleActiveFolder(folder) },
+                        onToggleSelect = {
+                            if (isSeparate) {
+                                if (activeEditTarget == WallpaperTarget.HOME) {
+                                    onToggleHomeFolder(folder)
+                                } else {
+                                    onToggleLockFolder(folder)
+                                }
+                            } else {
+                                onToggleActiveFolder(folder)
+                            }
+                        },
+                        onToggleHome = { onToggleHomeFolder(folder) },
+                        onToggleLock = { onToggleLockFolder(folder) },
                         onInspect = { inspectedFolder = folder },
                         onApplyRandom = { onApplyRandomFromFolder(folder.id, folder.name) },
                         onRescan = { onRescanFolder(folder) },
@@ -465,6 +613,7 @@ private fun MultiSelectionSummaryBanner(
     selectedCount: Int,
     totalPhotos: Int,
     allByName: Boolean,
+    targetLabel: String?,
     activeZoneName: String?,
     previewUri: String?,
     onApplyRandom: () -> Unit
@@ -526,7 +675,12 @@ private fun MultiSelectionSummaryBanner(
             Column(modifier = Modifier.weight(1f)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     StatusPill(
-                        text = if (selectedCount == 0) "Sin selección" else "$selectedCount activa${if (selectedCount == 1) "" else "s"}",
+                        text = if (selectedCount == 0) {
+                            if (targetLabel != null) "Sin $targetLabel" else "Sin selección"
+                        } else {
+                            val suffix = if (targetLabel != null) " · $targetLabel" else ""
+                            "$selectedCount activa${if (selectedCount == 1) "" else "s"}$suffix"
+                        },
                         icon = Icons.Rounded.CheckCircle,
                         containerColor = if (selectedCount > 0) {
                             MaterialTheme.colorScheme.primaryContainer
@@ -551,13 +705,18 @@ private fun MultiSelectionSummaryBanner(
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
                     text = if (selectedCount > 0) {
+                        val scope = targetLabel?.let { " para $it" } ?: ""
                         if (allByName) {
-                            "$totalPhotos fotos en orden por nombre"
+                            "$totalPhotos fotos por nombre$scope"
                         } else {
-                            "$totalPhotos fotos en el fondo aleatorio"
+                            "$totalPhotos fotos aleatorias$scope"
                         }
                     } else {
-                        "Selecciona una o varias carpetas abajo"
+                        if (targetLabel != null) {
+                            "Selecciona carpetas para $targetLabel"
+                        } else {
+                            "Selecciona una o varias carpetas abajo"
+                        }
                     },
                     style = MaterialTheme.typography.titleSmall,
                     color = MaterialTheme.colorScheme.onSurface,
@@ -593,9 +752,14 @@ private fun MultiSelectionSummaryBanner(
 private fun UserFolderCard(
     folder: FolderEntity,
     isSelected: Boolean,
+    isSeparateMode: Boolean,
+    inHome: Boolean,
+    inLock: Boolean,
     blockedInZoneName: String?,
     rulesCount: Int,
     onToggleSelect: () -> Unit,
+    onToggleHome: () -> Unit,
+    onToggleLock: () -> Unit,
     onInspect: () -> Unit,
     onApplyRandom: () -> Unit,
     onRescan: () -> Unit,
@@ -700,6 +864,25 @@ private fun UserFolderCard(
                             overflow = TextOverflow.Ellipsis
                         )
                     }
+                } else if (isSeparateMode) {
+                    val badges = buildList {
+                        if (inHome) add("Inicio")
+                        if (inLock) add("Bloqueo")
+                    }
+                    Text(
+                        text = when {
+                            badges.isNotEmpty() && rulesCount > 0 ->
+                                "${badges.joinToString(" · ")} · $rulesCount regla${if (rulesCount > 1) "s" else ""}"
+                            badges.isNotEmpty() -> "Activa en: ${badges.joinToString(" y ")}"
+                            rulesCount > 0 -> "Usada en $rulesCount regla${if (rulesCount > 1) "s" else ""}"
+                            else -> "Sin asignar"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (badges.isNotEmpty()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontWeight = if (badges.isNotEmpty()) FontWeight.SemiBold else FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 } else {
                     Text(
                         text = when {
@@ -749,14 +932,39 @@ private fun UserFolderCard(
                     expanded = menuExpanded,
                     onDismissRequest = { menuExpanded = false }
                 ) {
-                    DropdownMenuItem(
-                        text = { Text(if (isSelected) "Quitar de selección" else "Incluir en selección") },
-                        leadingIcon = { Icon(Icons.Rounded.CheckCircle, contentDescription = null) },
-                        onClick = {
-                            menuExpanded = false
-                            onToggleSelect()
-                        }
-                    )
+                    if (isSeparateMode) {
+                        DropdownMenuItem(
+                            text = { Text(if (inHome) "Quitar de Inicio" else "Incluir en Inicio") },
+                            leadingIcon = { Icon(Icons.Rounded.Home, contentDescription = null) },
+                            trailingIcon = if (inHome) {
+                                { Icon(Icons.Rounded.Check, contentDescription = "Activa en Inicio", tint = MaterialTheme.colorScheme.primary) }
+                            } else null,
+                            onClick = {
+                                menuExpanded = false
+                                onToggleHome()
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text(if (inLock) "Quitar de Bloqueo" else "Incluir en Bloqueo") },
+                            leadingIcon = { Icon(Icons.Rounded.Lock, contentDescription = null) },
+                            trailingIcon = if (inLock) {
+                                { Icon(Icons.Rounded.Check, contentDescription = "Activa en Bloqueo", tint = MaterialTheme.colorScheme.primary) }
+                            } else null,
+                            onClick = {
+                                menuExpanded = false
+                                onToggleLock()
+                            }
+                        )
+                    } else {
+                        DropdownMenuItem(
+                            text = { Text(if (isSelected) "Quitar de selección" else "Incluir en selección") },
+                            leadingIcon = { Icon(Icons.Rounded.CheckCircle, contentDescription = null) },
+                            onClick = {
+                                menuExpanded = false
+                                onToggleSelect()
+                            }
+                        )
+                    }
                     HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
                     DropdownMenuItem(
                         text = { Text("Presentación: Aleatorio") },

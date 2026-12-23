@@ -251,18 +251,22 @@ enum class ThemeMode(val id: String, val label: String) {
     }
 }
 
-enum class RotationInterval(val minutes: Long, val label: String) {
-    MIN_1(1L, "1 min"),
-    MIN_5(5L, "5 min"),
-    MIN_15(15L, "15 min"),
-    MIN_30(30L, "30 min"),
-    HOUR_1(60L, "1 hora"),
-    HOUR_3(180L, "3 horas"),
-    HOUR_6(360L, "6 horas"),
-    HOUR_12(720L, "12 horas"),
-    DAILY(1440L, "1 día");
+enum class RotationInterval(val minutes: Long, val seconds: Long, val label: String) {
+    MIN_1(1L, 60L, "1 min"),
+    MIN_2_5(2L, 150L, "2 min 30 s"),
+    MIN_5(5L, 300L, "5 min"),
+    MIN_15(15L, 900L, "15 min"),
+    MIN_30(30L, 1800L, "30 min"),
+    HOUR_1(60L, 3600L, "1 hora"),
+    HOUR_3(180L, 10800L, "3 horas"),
+    HOUR_6(360L, 21600L, "6 horas"),
+    HOUR_12(720L, 43200L, "12 horas"),
+    DAILY(1440L, 86400L, "1 día");
 
     companion object {
+        fun fromSeconds(seconds: Long): RotationInterval =
+            entries.firstOrNull { it.seconds == seconds } ?: MIN_30
+
         fun fromMinutes(minutes: Long): RotationInterval =
             entries.firstOrNull { it.minutes == minutes } ?: MIN_30
     }
