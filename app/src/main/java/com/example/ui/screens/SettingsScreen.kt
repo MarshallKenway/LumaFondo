@@ -19,13 +19,18 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AspectRatio
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Crop
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.OpenInFull
 import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.PhotoSizeSelectLarge
 import androidx.compose.material.icons.rounded.Replay
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Shuffle
@@ -34,6 +39,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -52,6 +58,8 @@ import com.example.data.local.WallpaperHistoryEntity
 import com.example.data.model.RotationInterval
 import com.example.data.model.ThemeMode
 import com.example.data.model.WallpaperFilterPreset
+import com.example.data.model.WallpaperScaleMode
+import com.example.data.model.WallpaperSizeMode
 import com.example.data.model.WallpaperTarget
 import com.example.ui.AppDataUiState
 import com.example.ui.components.EmptyStudioCard
@@ -68,6 +76,8 @@ fun SettingsScreen(
     onSetAutoTimeFilter: (Boolean) -> Unit,
     onSetNightDim: (Boolean) -> Unit,
     onSetThemeMode: (ThemeMode) -> Unit,
+    onSetScaleMode: (WallpaperScaleMode) -> Unit,
+    onSetSizeMode: (WallpaperSizeMode) -> Unit,
     onReapplyHistory: (WallpaperHistoryEntity) -> Unit,
     onClearHistory: () -> Unit,
     modifier: Modifier = Modifier
@@ -181,6 +191,157 @@ fun SettingsScreen(
                             onCheckedChange = onSetNightDim,
                             testTag = "night_dim_switch"
                         )
+                    }
+                }
+            }
+
+            // Image scale format (Rellenar / Ajustar / Estirar)
+            item {
+                Surface(
+                    shape = RoundedCornerShape(22.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = Icons.Rounded.AspectRatio,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Column {
+                                Text(
+                                    text = "Formato de las imágenes",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = s.scaleMode.shortDesc,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            WallpaperScaleMode.entries.forEach { mode ->
+                                val icon = when (mode) {
+                                    WallpaperScaleMode.FILL -> Icons.Rounded.Crop
+                                    WallpaperScaleMode.FIT -> Icons.Rounded.AspectRatio
+                                    WallpaperScaleMode.STRETCH -> Icons.Rounded.OpenInFull
+                                }
+                                FilterChip(
+                                    selected = s.scaleMode == mode,
+                                    onClick = { onSetScaleMode(mode) },
+                                    label = { Text(mode.label, maxLines = 1) },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = icon,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("settings_scale_chip_${mode.id}")
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Image output resolution / scrolling mode (Ajustar a inicio / Pantalla completa)
+            item {
+                Surface(
+                    shape = RoundedCornerShape(22.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.PhotoSizeSelectLarge,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Column {
+                                Text(
+                                    text = "Tamaño de la imagen",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = "Las imágenes se ampliarán a este tamaño",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+
+                        WallpaperSizeMode.entries.forEachIndexed { index, mode ->
+                            val dims = mode.computeDimensions(
+                                appState.screenWidthPx,
+                                appState.screenHeightPx
+                            )
+                            val selected = s.sizeMode == mode
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onSetSizeMode(mode) }
+                                    .padding(horizontal = 12.dp, vertical = 10.dp)
+                                    .testTag("size_mode_row_${mode.id}"),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                RadioButton(
+                                    selected = selected,
+                                    onClick = { onSetSizeMode(mode) }
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = mode.title,
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = "${mode.subtitlePrefix} · ${dims.formatLabel()}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = if (selected) {
+                                            MaterialTheme.colorScheme.primary
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        }
+                                    )
+                                }
+                            }
+                            if (index == 0) {
+                                HorizontalDivider(
+                                    modifier = Modifier.padding(horizontal = 16.dp),
+                                    color = MaterialTheme.colorScheme.outlineVariant
+                                )
+                            }
+                        }
                     }
                 }
             }

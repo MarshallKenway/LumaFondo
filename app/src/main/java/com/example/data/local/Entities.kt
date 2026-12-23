@@ -31,6 +31,9 @@ data class LocationZoneEntity(
     val longitude: Double,
     val radiusMeters: Float = 250f,
     val iconType: String = "home",
+    val blockedFolderIdsCsv: String = "",
+    val allowedFolderIdsCsv: String = "",
+    val restrictToAllowed: Boolean = false,
     val createdAt: Long = System.currentTimeMillis()
 )
 

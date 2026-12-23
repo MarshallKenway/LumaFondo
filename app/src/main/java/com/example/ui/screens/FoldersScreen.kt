@@ -5,7 +5,6 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -29,18 +28,22 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Block
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Collections
 import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Shuffle
+import androidx.compose.material.icons.rounded.Wallpaper
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -64,18 +67,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.data.local.FolderEntity
 import com.example.data.local.FolderImageEntity
-import com.example.data.model.BuiltinGallery
 import com.example.data.model.WallpaperFilterPreset
 import com.example.engine.RuleEvaluator
 import com.example.ui.AppDataUiState
@@ -91,6 +90,10 @@ fun FoldersScreen(
     observeFolderImages: (Long) -> Flow<List<FolderImageEntity>>,
     onAddSafFolder: (Uri) -> Unit,
     onCreateCollection: (String, List<Uri>) -> Unit,
+    onToggleActiveFolder: (FolderEntity) -> Unit,
+    onSelectAllFolders: () -> Unit,
+    onClearActiveFolders: () -> Unit,
+    onApplyRandomSelection: () -> Unit,
     onRescanFolder: (FolderEntity) -> Unit,
     onRenameFolder: (FolderEntity, String) -> Unit,
     onDeleteFolder: (FolderEntity) -> Unit,
@@ -98,12 +101,9 @@ fun FoldersScreen(
     onOpenImageInStudio: (String, String, WallpaperFilterPreset?) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val context = LocalContext.current
-
     var pendingCollectionUris by remember { mutableStateOf<List<Uri>?>(null) }
     var renameTarget by remember { mutableStateOf<FolderEntity?>(null) }
     var inspectedFolder by remember { mutableStateOf<FolderEntity?>(null) }
-    var inspectBuiltin by remember { mutableStateOf(false) }
 
     val folderPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocumentTree()
@@ -131,6 +131,21 @@ fun FoldersScreen(
         counts
     }
 
+    val activeZone = appState.activeEvaluation?.activeZone
+    val zoneBlockedIds = remember(activeZone) {
+        activeZone?.let { RuleEvaluator.parseFolderIds(it.blockedFolderIdsCsv).toSet() } ?: emptySet()
+    }
+    val zoneAllowedIds = remember(activeZone) {
+        activeZone?.let { RuleEvaluator.parseFolderIds(it.allowedFolderIdsCsv).toSet() } ?: emptySet()
+    }
+
+    val selectedFolders = remember(appState.folders, appState.settings.activeFolderIds) {
+        appState.folders.filter { appState.settings.activeFolderIds.contains(it.id) }
+    }
+    val totalSelectedPhotos = remember(selectedFolders) {
+        selectedFolders.sumOf { it.imageCount }
+    }
+
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -154,7 +169,7 @@ fun FoldersScreen(
                         )
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
-                            text = "Elige carpetas de tu galería o crea colecciones para tus reglas automáticas.",
+                            text = "Marca una o varias carpetas para combinar sus fotos en la presentación aleatoria y en el estudio.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -205,21 +220,41 @@ fun FoldersScreen(
                 }
             }
 
-            // Built-in showcase collection card
-            item {
-                SectionHeader(
-                    title = "Fuentes activas",
-                    subtitle = "${appState.folders.size + 1} disponibles para reglas"
-                )
+            if (appState.folders.isNotEmpty()) {
+                item {
+                    MultiSelectionSummaryBanner(
+                        selectedCount = selectedFolders.size,
+                        totalPhotos = totalSelectedPhotos,
+                        activeZoneName = activeZone?.name,
+                        previewUri = selectedFolders.firstOrNull { it.previewUri != null }?.previewUri,
+                        onApplyRandom = onApplyRandomSelection
+                    )
+                }
             }
 
             item {
-                BuiltinFolderCard(
-                    rulesCount = ruleCountByFolderId[BuiltinGallery.BUILTIN_FOLDER_ID] ?: 0,
-                    onInspect = { inspectBuiltin = true },
-                    onApplyRandom = {
-                        onApplyRandomFromFolder(BuiltinGallery.BUILTIN_FOLDER_ID, "Galería integrada")
-                    }
+                SectionHeader(
+                    title = "Tus carpetas (${appState.folders.size})",
+                    subtitle = if (appState.folders.isEmpty()) {
+                        "Sin carpetas conectadas todavía"
+                    } else {
+                        "Marca las que quieras usar para el fondo aleatorio"
+                    },
+                    trailing = if (appState.folders.size >= 2) {
+                        {
+                            Row {
+                                val allSelected = selectedFolders.size == appState.folders.size
+                                TextButton(
+                                    onClick = {
+                                        if (allSelected) onClearActiveFolders() else onSelectAllFolders()
+                                    },
+                                    modifier = Modifier.testTag("toggle_all_folders_button")
+                                ) {
+                                    Text(if (allSelected) "Ninguna" else "Todas")
+                                }
+                            }
+                        }
+                    } else null
                 )
             }
 
@@ -227,8 +262,8 @@ fun FoldersScreen(
                 item {
                     EmptyStudioCard(
                         icon = Icons.Rounded.Folder,
-                        title = "Conecta tus carpetas de galería",
-                        message = "Toca «Añadir carpeta» para elegir álbumes como Viajes, Cámara o Minimalismo sin permisos invasivos. También puedes armar colecciones eligiendo varias fotos.",
+                        title = "Aún no has seleccionado ninguna carpeta",
+                        message = "Toca «Añadir carpeta» para elegir álbumes de tu galería o «Crear colección» para agrupar varias fotos. Luego podrás seleccionar varias a la vez.",
                         action = {
                             TextButton(
                                 onClick = { folderPickerLauncher.launch(null) },
@@ -243,9 +278,16 @@ fun FoldersScreen(
                 }
             } else {
                 items(appState.folders, key = { it.id }) { folder ->
+                    val isBlockedInZone = activeZone != null && (
+                        zoneBlockedIds.contains(folder.id) ||
+                            (activeZone.restrictToAllowed && !zoneAllowedIds.contains(folder.id))
+                        )
                     UserFolderCard(
                         folder = folder,
+                        isSelected = appState.settings.activeFolderIds.contains(folder.id),
+                        blockedInZoneName = if (isBlockedInZone) activeZone?.name else null,
                         rulesCount = ruleCountByFolderId[folder.id] ?: 0,
+                        onToggleSelect = { onToggleActiveFolder(folder) },
                         onInspect = { inspectedFolder = folder },
                         onApplyRandom = { onApplyRandomFromFolder(folder.id, folder.name) },
                         onRescan = { onRescanFolder(folder) },
@@ -405,181 +447,122 @@ fun FoldersScreen(
             }
         }
     }
-
-    // Inspect built-in showcase collection
-    if (inspectBuiltin) {
-        ModalBottomSheet(
-            onDismissRequest = { inspectBuiltin = false },
-            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp)
-                    .padding(bottom = 24.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Text(
-                    text = "Galería integrada",
-                    style = MaterialTheme.typography.titleLarge
-                )
-                Text(
-                    text = "4 fondos incluidos · Toca cualquiera para probar filtros",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                LazyVerticalGrid(
-                    columns = GridCells.Fixed(2),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(380.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    items(BuiltinGallery.items, key = { it.id }) { item ->
-                        val uri = BuiltinGallery.drawableUri(context.packageName, item.drawableRes)
-                        Box(
-                            modifier = Modifier
-                                .aspectRatio(0.70f)
-                                .clip(RoundedCornerShape(16.dp))
-                                .clickable {
-                                    onOpenImageInStudio(uri, item.title, item.suggestedFilter)
-                                    inspectBuiltin = false
-                                }
-                        ) {
-                            Image(
-                                painter = painterResource(item.drawableRes),
-                                contentDescription = item.title,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize()
-                            )
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .align(Alignment.BottomCenter)
-                                    .background(
-                                        Brush.verticalGradient(
-                                            listOf(Color.Transparent, Color.Black.copy(alpha = 0.78f))
-                                        )
-                                    )
-                                    .padding(10.dp)
-                            ) {
-                                Text(
-                                    text = item.title,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = Color.White,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
 }
 
 @Composable
-private fun BuiltinFolderCard(
-    rulesCount: Int,
-    onInspect: () -> Unit,
+private fun MultiSelectionSummaryBanner(
+    selectedCount: Int,
+    totalPhotos: Int,
+    activeZoneName: String?,
+    previewUri: String?,
     onApplyRandom: () -> Unit
 ) {
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(22.dp))
-            .clickable(onClick = onInspect)
-            .testTag("builtin_folder_card"),
+            .testTag("active_folders_banner"),
         shape = RoundedCornerShape(22.dp),
         color = MaterialTheme.colorScheme.surfaceContainer,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.3f))
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (selectedCount > 0) {
+                MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+            } else {
+                MaterialTheme.colorScheme.outlineVariant
+            }
+        )
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .background(
+                    Brush.linearGradient(
+                        listOf(
+                            MaterialTheme.colorScheme.primary.copy(alpha = if (selectedCount > 0) 0.14f else 0.04f),
+                            MaterialTheme.colorScheme.surfaceContainer
+                        )
+                    )
+                )
                 .padding(14.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            // 2x2 collage preview
-            Column(
+            Box(
                 modifier = Modifier
-                    .size(72.dp)
-                    .clip(RoundedCornerShape(14.dp)),
-                verticalArrangement = Arrangement.spacedBy(2.dp)
+                    .size(56.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+                contentAlignment = Alignment.Center
             ) {
-                Row(
-                    modifier = Modifier.weight(1f),
-                    horizontalArrangement = Arrangement.spacedBy(2.dp)
-                ) {
-                    Image(
-                        painter = painterResource(BuiltinGallery.items[0].drawableRes),
-                        contentDescription = null,
+                if (previewUri != null) {
+                    AsyncImage(
+                        model = previewUri,
+                        contentDescription = "Vista previa de selección activa",
                         contentScale = ContentScale.Crop,
-                        modifier = Modifier.weight(1f).fillMaxSize()
+                        modifier = Modifier.fillMaxSize()
                     )
-                    Image(
-                        painter = painterResource(BuiltinGallery.items[1].drawableRes),
+                } else {
+                    Icon(
+                        imageVector = Icons.Rounded.Wallpaper,
                         contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.weight(1f).fillMaxSize()
-                    )
-                }
-                Row(
-                    modifier = Modifier.weight(1f),
-                    horizontalArrangement = Arrangement.spacedBy(2.dp)
-                ) {
-                    Image(
-                        painter = painterResource(BuiltinGallery.items[2].drawableRes),
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.weight(1f).fillMaxSize()
-                    )
-                    Image(
-                        painter = painterResource(BuiltinGallery.items[3].drawableRes),
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.weight(1f).fillMaxSize()
+                        tint = MaterialTheme.colorScheme.primary
                     )
                 }
             }
 
-            Spacer(modifier = Modifier.width(14.dp))
+            Spacer(modifier = Modifier.width(12.dp))
 
             Column(modifier = Modifier.weight(1f)) {
-                StatusPill(
-                    text = "Integrada",
-                    icon = Icons.Rounded.AutoAwesome,
-                    containerColor = MaterialTheme.colorScheme.primaryContainer,
-                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer
-                )
-                Spacer(modifier = Modifier.height(6.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    StatusPill(
+                        text = if (selectedCount == 0) "Sin selección" else "$selectedCount activa${if (selectedCount == 1) "" else "s"}",
+                        icon = Icons.Rounded.CheckCircle,
+                        containerColor = if (selectedCount > 0) {
+                            MaterialTheme.colorScheme.primaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.surfaceContainerHigh
+                        },
+                        contentColor = if (selectedCount > 0) {
+                            MaterialTheme.colorScheme.onPrimaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        }
+                    )
+                    if (!activeZoneName.isNullOrBlank()) {
+                        StatusPill(
+                            text = activeZoneName,
+                            icon = Icons.Rounded.LocationOn,
+                            containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.height(4.dp))
                 Text(
-                    text = "Galería LumaFondo",
-                    style = MaterialTheme.typography.titleMedium,
+                    text = if (selectedCount > 0) {
+                        "$totalPhotos fotos en el fondo aleatorio"
+                    } else {
+                        "Selecciona una o varias carpetas abajo"
+                    },
+                    style = MaterialTheme.typography.titleSmall,
                     color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = buildString {
-                        append("4 fondos curados")
-                        if (rulesCount > 0) append(" · $rulesCount regla${if (rulesCount > 1) "s" else ""}")
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
 
             IconButton(
                 onClick = onApplyRandom,
-                modifier = Modifier.testTag("random_builtin_button")
+                enabled = selectedCount > 0 && totalPhotos > 0,
+                modifier = Modifier.testTag("apply_random_selection_button")
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Shuffle,
-                    contentDescription = "Aplicar fondo aleatorio de Galería LumaFondo",
-                    tint = MaterialTheme.colorScheme.primary
+                    contentDescription = "Aplicar fondo aleatorio de las carpetas seleccionadas",
+                    tint = if (selectedCount > 0 && totalPhotos > 0) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
+                    }
                 )
             }
         }
@@ -589,7 +572,10 @@ private fun BuiltinFolderCard(
 @Composable
 private fun UserFolderCard(
     folder: FolderEntity,
+    isSelected: Boolean,
+    blockedInZoneName: String?,
     rulesCount: Int,
+    onToggleSelect: () -> Unit,
     onInspect: () -> Unit,
     onApplyRandom: () -> Unit,
     onRescan: () -> Unit,
@@ -605,18 +591,35 @@ private fun UserFolderCard(
             .clickable(onClick = onInspect)
             .testTag("folder_card_${folder.id}"),
         shape = RoundedCornerShape(22.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+        color = if (isSelected) {
+            MaterialTheme.colorScheme.surfaceContainer
+        } else {
+            MaterialTheme.colorScheme.surfaceContainerLow
+        },
+        border = BorderStroke(
+            width = if (isSelected) 1.5.dp else 1.dp,
+            color = if (isSelected) {
+                MaterialTheme.colorScheme.primary
+            } else {
+                MaterialTheme.colorScheme.outlineVariant
+            }
+        )
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(14.dp),
+                .padding(start = 6.dp, end = 6.dp, top = 12.dp, bottom = 12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            Checkbox(
+                checked = isSelected,
+                onCheckedChange = { onToggleSelect() },
+                modifier = Modifier.testTag("select_active_folder_${folder.id}")
+            )
+
             Box(
                 modifier = Modifier
-                    .size(72.dp)
+                    .size(62.dp)
                     .clip(RoundedCornerShape(14.dp))
                     .background(MaterialTheme.colorScheme.surfaceContainerHigh),
                 contentAlignment = Alignment.Center
@@ -633,12 +636,12 @@ private fun UserFolderCard(
                         imageVector = if (folder.isSafFolder) Icons.Rounded.Folder else Icons.Rounded.Collections,
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(30.dp)
+                        modifier = Modifier.size(28.dp)
                     )
                 }
             }
 
-            Spacer(modifier = Modifier.width(14.dp))
+            Spacer(modifier = Modifier.width(12.dp))
 
             Column(modifier = Modifier.weight(1f)) {
                 Text(
@@ -654,13 +657,36 @@ private fun UserFolderCard(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                if (rulesCount > 0) {
-                    Spacer(modifier = Modifier.height(4.dp))
+                Spacer(modifier = Modifier.height(4.dp))
+                if (blockedInZoneName != null) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Rounded.Block,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(13.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = "No se usa en \"$blockedInZoneName\"",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.error,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                } else {
                     Text(
-                        text = "Usada en $rulesCount regla${if (rulesCount > 1) "s" else ""}",
+                        text = when {
+                            isSelected && rulesCount > 0 -> "Activa · En $rulesCount regla${if (rulesCount > 1) "s" else ""}"
+                            isSelected -> "Incluida en fondo aleatorio"
+                            rulesCount > 0 -> "Usada en $rulesCount regla${if (rulesCount > 1) "s" else ""}"
+                            else -> "Desmarcada"
+                        },
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.primary,
-                        fontWeight = FontWeight.SemiBold
+                        color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium
                     )
                 }
             }
@@ -685,6 +711,14 @@ private fun UserFolderCard(
                     expanded = menuExpanded,
                     onDismissRequest = { menuExpanded = false }
                 ) {
+                    DropdownMenuItem(
+                        text = { Text(if (isSelected) "Quitar de selección" else "Incluir en selección") },
+                        leadingIcon = { Icon(Icons.Rounded.CheckCircle, contentDescription = null) },
+                        onClick = {
+                            menuExpanded = false
+                            onToggleSelect()
+                        }
+                    )
                     if (folder.isSafFolder) {
                         DropdownMenuItem(
                             text = { Text("Re-escanear") },

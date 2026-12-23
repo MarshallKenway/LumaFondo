@@ -10,6 +10,8 @@ import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.data.model.ThemeMode
+import com.example.data.model.WallpaperScaleMode
+import com.example.data.model.WallpaperSizeMode
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -23,6 +25,10 @@ data class UserSettings(
     val autoTimeFilterEnabled: Boolean = true,
     val nightDimEnabled: Boolean = true,
     val themeMode: ThemeMode = ThemeMode.DARK,
+    val scaleMode: WallpaperScaleMode = WallpaperScaleMode.FILL,
+    val sizeMode: WallpaperSizeMode = WallpaperSizeMode.HOME_SCROLLABLE,
+    val activeFolderId: Long? = null,
+    val activeFolderIds: Set<Long> = emptySet(),
     val lastAppliedUri: String? = null,
     val lastAppliedTitle: String? = null,
     val lastAppliedFilterId: String? = null,
@@ -41,6 +47,10 @@ class SettingsDataStore(private val context: Context) {
         val AUTO_TIME_FILTER = booleanPreferencesKey("auto_time_filter_enabled")
         val NIGHT_DIM = booleanPreferencesKey("night_dim_enabled")
         val THEME_MODE = stringPreferencesKey("theme_mode")
+        val SCALE_MODE = stringPreferencesKey("scale_mode")
+        val SIZE_MODE = stringPreferencesKey("size_mode")
+        val ACTIVE_FOLDER_ID = longPreferencesKey("active_folder_id")
+        val ACTIVE_FOLDER_IDS_CSV = stringPreferencesKey("active_folder_ids_csv")
         val LAST_URI = stringPreferencesKey("last_applied_uri")
         val LAST_TITLE = stringPreferencesKey("last_applied_title")
         val LAST_FILTER = stringPreferencesKey("last_applied_filter")
@@ -59,6 +69,17 @@ class SettingsDataStore(private val context: Context) {
             autoTimeFilterEnabled = prefs[Keys.AUTO_TIME_FILTER] ?: true,
             nightDimEnabled = prefs[Keys.NIGHT_DIM] ?: true,
             themeMode = ThemeMode.fromId(prefs[Keys.THEME_MODE] ?: ThemeMode.DARK.id),
+            scaleMode = WallpaperScaleMode.fromId(prefs[Keys.SCALE_MODE] ?: WallpaperScaleMode.FILL.id),
+            sizeMode = WallpaperSizeMode.fromId(prefs[Keys.SIZE_MODE] ?: WallpaperSizeMode.HOME_SCROLLABLE.id),
+            activeFolderId = prefs[Keys.ACTIVE_FOLDER_ID],
+            activeFolderIds = run {
+                val csv = prefs[Keys.ACTIVE_FOLDER_IDS_CSV]
+                if (csv != null) {
+                    csv.split(",").mapNotNull { it.trim().toLongOrNull() }.filter { it >= 0L }.toSet()
+                } else {
+                    prefs[Keys.ACTIVE_FOLDER_ID]?.takeIf { it >= 0L }?.let { setOf(it) } ?: emptySet()
+                }
+            },
             lastAppliedUri = prefs[Keys.LAST_URI],
             lastAppliedTitle = prefs[Keys.LAST_TITLE],
             lastAppliedFilterId = prefs[Keys.LAST_FILTER],
@@ -94,6 +115,39 @@ class SettingsDataStore(private val context: Context) {
 
     suspend fun setThemeMode(mode: ThemeMode) {
         context.dataStore.edit { it[Keys.THEME_MODE] = mode.id }
+    }
+
+    suspend fun setScaleMode(mode: WallpaperScaleMode) {
+        context.dataStore.edit { it[Keys.SCALE_MODE] = mode.id }
+    }
+
+    suspend fun setSizeMode(mode: WallpaperSizeMode) {
+        context.dataStore.edit { it[Keys.SIZE_MODE] = mode.id }
+    }
+
+    suspend fun setActiveFolderId(folderId: Long?) {
+        context.dataStore.edit {
+            if (folderId == null) {
+                it.remove(Keys.ACTIVE_FOLDER_ID)
+                it[Keys.ACTIVE_FOLDER_IDS_CSV] = ""
+            } else {
+                it[Keys.ACTIVE_FOLDER_ID] = folderId
+                it[Keys.ACTIVE_FOLDER_IDS_CSV] = folderId.toString()
+            }
+        }
+    }
+
+    suspend fun setActiveFolderIds(folderIds: Set<Long>) {
+        context.dataStore.edit {
+            val clean = folderIds.filter { id -> id >= 0L }.distinct()
+            it[Keys.ACTIVE_FOLDER_IDS_CSV] = clean.joinToString(",")
+            val first = clean.firstOrNull()
+            if (first == null) {
+                it.remove(Keys.ACTIVE_FOLDER_ID)
+            } else {
+                it[Keys.ACTIVE_FOLDER_ID] = first
+            }
+        }
     }
 
     suspend fun recordLastApplied(uri: String, title: String, filterId: String) {

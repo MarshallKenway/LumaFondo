@@ -66,7 +66,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.local.LocationZoneEntity
 import com.example.data.local.WallpaperRuleEntity
-import com.example.data.model.BuiltinGallery
 import com.example.data.model.TimeOfDayPhase
 import com.example.data.model.WallpaperFilterPreset
 import com.example.data.model.WallpaperTarget
@@ -113,10 +112,7 @@ fun RulesScreen(
     val eval = appState.activeEvaluation
     val currentPhase = eval?.timePhase ?: TimeOfDayPhase.current()
     val folderNamesById = remember(appState.folders) {
-        buildMap {
-            put(BuiltinGallery.BUILTIN_FOLDER_ID, "Galería integrada")
-            appState.folders.forEach { put(it.id, it.name) }
-        }
+        appState.folders.associate { it.id to it.name }
     }
     val zonesById = remember(appState.zones) {
         appState.zones.associateBy { it.id }
@@ -304,10 +300,19 @@ fun RulesScreen(
                                                     MaterialTheme.colorScheme.onSurface
                                                 }
                                             )
+                                            val blockedCount = RuleEvaluator.parseFolderIds(zone.blockedFolderIdsCsv).size
                                             Text(
-                                                text = "${zone.radiusMeters.toInt()} m",
+                                                text = if (blockedCount > 0) {
+                                                    "${zone.radiusMeters.toInt()} m · $blockedCount bloq."
+                                                } else {
+                                                    "${zone.radiusMeters.toInt()} m"
+                                                },
                                                 style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                color = if (blockedCount > 0) {
+                                                    MaterialTheme.colorScheme.error
+                                                } else {
+                                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                                }
                                             )
                                         }
                                         IconButton(onClick = { editingZone = zone }) {
@@ -385,6 +390,7 @@ fun RulesScreen(
     if (showNewZoneSheet || editingZone != null) {
         LocationZoneEditorSheet(
             initialZone = editingZone,
+            folders = appState.folders,
             hasLocationPermission = appState.hasLocationPermission,
             isRefreshingLocation = appState.isRefreshingLocation,
             lastLat = appState.settings.lastLatitude,
@@ -423,6 +429,7 @@ fun RulesScreen(
         RuleEditorSheet(
             initialRule = editingRule,
             folders = appState.folders,
+            activeFolderId = appState.settings.activeFolderId,
             zones = appState.zones,
             onSave = { rule ->
                 onSaveRule(rule)

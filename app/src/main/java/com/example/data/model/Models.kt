@@ -1,7 +1,5 @@
 package com.example.data.model
 
-import androidx.annotation.DrawableRes
-import com.example.R
 import java.util.Calendar
 
 enum class WallpaperFilterPreset(
@@ -142,6 +140,52 @@ enum class WallpaperTarget(val id: String, val label: String) {
     }
 }
 
+enum class WallpaperScaleMode(val id: String, val label: String, val shortDesc: String) {
+    FILL("fill", "Rellenar", "Cubre toda la pantalla sin bordes"),
+    FIT("fit", "Ajustar", "Muestra la imagen completa sin recortar"),
+    STRETCH("stretch", "Estirar", "Extiende la imagen al tamaño exacto");
+
+    companion object {
+        fun fromId(id: String): WallpaperScaleMode =
+            entries.firstOrNull { it.id == id } ?: FILL
+    }
+}
+
+data class WallpaperDimensions(
+    val width: Int,
+    val height: Int
+) {
+    fun formatLabel(): String = "$width × $height px"
+}
+
+enum class WallpaperSizeMode(val id: String, val title: String, val subtitlePrefix: String) {
+    HOME_SCROLLABLE(
+        id = "home_scrollable",
+        title = "Ajustar a la pantalla de inicio",
+        subtitlePrefix = "Recomendado, se desplaza"
+    ),
+    FULL_SCREEN(
+        id = "full_screen",
+        title = "Resolución de pantalla completa",
+        subtitlePrefix = "Sin desplazamiento"
+    );
+
+    fun computeDimensions(screenWidth: Int, screenHeight: Int): WallpaperDimensions {
+        val safeW = screenWidth.coerceAtLeast(480)
+        val safeH = screenHeight.coerceAtLeast(800)
+        val maxSide = maxOf(safeW, safeH)
+        return when (this) {
+            HOME_SCROLLABLE -> WallpaperDimensions(width = maxSide, height = maxSide)
+            FULL_SCREEN -> WallpaperDimensions(width = minOf(safeW, safeH), height = maxSide)
+        }
+    }
+
+    companion object {
+        fun fromId(id: String): WallpaperSizeMode =
+            entries.firstOrNull { it.id == id } ?: HOME_SCROLLABLE
+    }
+}
+
 enum class TimeOfDayPhase(val id: String, val label: String, val rangeLabel: String) {
     DAWN("dawn", "Madrugada", "00:00 – 06:00"),
     MORNING("morning", "Mañana", "06:00 – 12:00"),
@@ -221,55 +265,4 @@ enum class RotationInterval(val minutes: Long, val label: String) {
         fun fromMinutes(minutes: Long): RotationInterval =
             entries.firstOrNull { it.minutes == minutes } ?: HOUR_1
     }
-}
-
-data class ShowcaseWallpaper(
-    val id: String,
-    val title: String,
-    val subtitle: String,
-    @DrawableRes val drawableRes: Int,
-    val suggestedFilter: WallpaperFilterPreset,
-    val suggestedPhase: TimeOfDayPhase
-)
-
-object BuiltinGallery {
-    const val BUILTIN_FOLDER_ID = -100L
-
-    val items: List<ShowcaseWallpaper> = listOf(
-        ShowcaseWallpaper(
-            id = "builtin_alpine_dawn",
-            title = "Cumbre al amanecer",
-            subtitle = "Montaña y reflejo",
-            drawableRes = R.drawable.img_wall_alpine_dawn_1798025738821,
-            suggestedFilter = WallpaperFilterPreset.AUTO_SMART,
-            suggestedPhase = TimeOfDayPhase.MORNING
-        ),
-        ShowcaseWallpaper(
-            id = "builtin_desert_gold",
-            title = "Dunas doradas",
-            subtitle = "Luz cálida y sombra",
-            drawableRes = R.drawable.img_wall_desert_gold_1798025739191,
-            suggestedFilter = WallpaperFilterPreset.GOLDEN_HOUR,
-            suggestedPhase = TimeOfDayPhase.AFTERNOON
-        ),
-        ShowcaseWallpaper(
-            id = "builtin_emerald_leaves",
-            title = "Selva esmeralda",
-            subtitle = "Botánica minimalista",
-            drawableRes = R.drawable.img_wall_emerald_leaves_1798025739442,
-            suggestedFilter = WallpaperFilterPreset.CINEMATIC,
-            suggestedPhase = TimeOfDayPhase.SUNSET
-        ),
-        ShowcaseWallpaper(
-            id = "builtin_night_arch",
-            title = "Torre crepuscular",
-            subtitle = "Arquitectura nocturna",
-            drawableRes = R.drawable.img_wall_night_arch_1798025739876,
-            suggestedFilter = WallpaperFilterPreset.AMOLED_NIGHT,
-            suggestedPhase = TimeOfDayPhase.NIGHT
-        )
-    )
-
-    fun drawableUri(packageName: String, @DrawableRes resId: Int): String =
-        "android.resource://$packageName/$resId"
 }

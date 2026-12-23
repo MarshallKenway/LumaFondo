@@ -12,10 +12,11 @@ import com.example.data.local.LocationZoneEntity
 import com.example.data.local.UserSettings
 import com.example.data.local.WallpaperHistoryEntity
 import com.example.data.local.WallpaperRuleEntity
-import com.example.data.model.BuiltinGallery
 import com.example.data.model.FilterParams
 import com.example.data.model.ThemeMode
 import com.example.data.model.WallpaperFilterPreset
+import com.example.data.model.WallpaperScaleMode
+import com.example.data.model.WallpaperSizeMode
 import com.example.data.model.WallpaperTarget
 import com.example.engine.ActiveRuleResult
 import com.example.engine.ImageFilterEngine
@@ -24,6 +25,7 @@ import com.example.engine.RuleEvaluator
 import com.example.engine.SafFolderScanner
 import com.example.engine.WallpaperApplier
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -34,6 +36,10 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -62,7 +68,9 @@ data class AppDataUiState(
     val activeEvaluation: ActiveRuleResult? = null,
     val hasLocationPermission: Boolean = false,
     val isRefreshingLocation: Boolean = false,
-    val isRunningAutoChange: Boolean = false
+    val isRunningAutoChange: Boolean = false,
+    val screenWidthPx: Int = 1080,
+    val screenHeightPx: Int = 2400
 )
 
 class LumaFondoViewModel(application: Application) : AndroidViewModel(application) {
@@ -104,6 +112,7 @@ class LumaFondoViewModel(application: Application) : AndroidViewModel(applicatio
             longitude = core.settings.lastLongitude,
             overrideZoneId = core.settings.activeZoneOverrideId
         )
+        val (screenW, screenH) = WallpaperApplier.getRealScreenResolution(app)
         AppDataUiState(
             folders = core.folders,
             zones = core.zones,
@@ -113,7 +122,9 @@ class LumaFondoViewModel(application: Application) : AndroidViewModel(applicatio
             activeEvaluation = evaluation,
             hasLocationPermission = hasLoc,
             isRefreshingLocation = refreshingLoc,
-            isRunningAutoChange = runningAuto
+            isRunningAutoChange = runningAuto,
+            screenWidthPx = screenW,
+            screenHeightPx = screenH
         )
     }.stateIn(
         scope = viewModelScope,
@@ -121,10 +132,75 @@ class LumaFondoViewModel(application: Application) : AndroidViewModel(applicatio
         initialValue = AppDataUiState()
     )
 
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val activeFolderImages: StateFlow<List<FolderImageEntity>> = appState
+        .map { state ->
+            val validIds = state.folders.map { it.id }.toSet()
+            val selected = state.settings.activeFolderIds.filter { validIds.contains(it) }
+            val zone = state.activeEvaluation?.activeZone
+            if (zone != null) {
+                val blocked = RuleEvaluator.parseFolderIds(zone.blockedFolderIdsCsv).toSet()
+                val allowed = RuleEvaluator.parseFolderIds(zone.allowedFolderIdsCsv).toSet()
+                selected.filter { id ->
+                    !blocked.contains(id) && (!zone.restrictToAllowed || allowed.contains(id))
+                }.sorted()
+            } else {
+                selected.sorted()
+            }
+        }
+        .distinctUntilChanged()
+        .flatMapLatest { folderIds ->
+            repository.observeImagesForFolders(folderIds)
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000),
+            initialValue = emptyList()
+        )
+
     init {
-        val first = BuiltinGallery.items.first()
-        val uri = BuiltinGallery.drawableUri(app.packageName, first.drawableRes)
-        selectImage(uri = uri, title = first.title, suggestedPreset = first.suggestedFilter)
+        viewModelScope.launch {
+            activeFolderImages.collect { images ->
+                if (_studioState.value.selectedUri.isBlank() && images.isNotEmpty()) {
+                    val first = images.first()
+                    selectImage(first.imageUri, first.displayName, WallpaperFilterPreset.AUTO_SMART)
+                }
+            }
+        }
+    }
+
+    fun toggleActiveFolder(folder: FolderEntity) {
+        viewModelScope.launch {
+            repository.toggleActiveFolder(folder.id)
+        }
+    }
+
+    fun selectAllActiveFolders() {
+        viewModelScope.launch {
+            val allIds = appState.value.folders.map { it.id }.toSet()
+            repository.setActiveFolderIds(allIds)
+            if (allIds.isNotEmpty()) {
+                _messages.tryEmit("Todas las carpetas seleccionadas (${allIds.size})")
+            }
+        }
+    }
+
+    fun clearActiveFolders() {
+        viewModelScope.launch {
+            repository.setActiveFolderIds(emptySet())
+            _messages.tryEmit("Selección de carpetas limpiada")
+        }
+    }
+
+    fun applyRandomFromActiveSelection() {
+        viewModelScope.launch {
+            val result = repository.applyRandomFromActiveSelection()
+            result.onSuccess { title ->
+                _messages.tryEmit("Fondo aleatorio aplicado: \"$title\"")
+            }.onFailure { err ->
+                _messages.tryEmit(err.message ?: "No hay imágenes disponibles en tu selección")
+            }
+        }
     }
 
     fun observeFolderImages(folderId: Long): Flow<List<FolderImageEntity>> =
@@ -442,6 +518,20 @@ class LumaFondoViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun setThemeMode(mode: ThemeMode) {
         viewModelScope.launch { repository.setThemeMode(mode) }
+    }
+
+    fun setScaleMode(mode: WallpaperScaleMode) {
+        viewModelScope.launch {
+            repository.setScaleMode(mode)
+            _messages.tryEmit("Formato de imagen: ${mode.label}")
+        }
+    }
+
+    fun setSizeMode(mode: WallpaperSizeMode) {
+        viewModelScope.launch {
+            repository.setSizeMode(mode)
+            _messages.tryEmit("Tamaño: ${mode.title}")
+        }
     }
 
     fun clearHistory() {

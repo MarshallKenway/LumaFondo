@@ -14,10 +14,11 @@ import com.example.data.local.WallpaperHistoryDao
 import com.example.data.local.WallpaperHistoryEntity
 import com.example.data.local.WallpaperRuleDao
 import com.example.data.local.WallpaperRuleEntity
-import com.example.data.model.BuiltinGallery
 import com.example.data.model.FilterParams
 import com.example.data.model.ThemeMode
 import com.example.data.model.WallpaperFilterPreset
+import com.example.data.model.WallpaperScaleMode
+import com.example.data.model.WallpaperSizeMode
 import com.example.data.model.WallpaperTarget
 import com.example.engine.ActiveRuleResult
 import com.example.engine.LocationHelper
@@ -71,6 +72,9 @@ class WallpaperRepository(
             FolderImageEntity(folderId = id, imageUri = it.uri, displayName = it.displayName)
         }
         folderDao.replaceImagesForFolder(id, entities)
+        val prefs = settingsStore.current()
+        val updated = prefs.activeFolderIds + id
+        settingsStore.setActiveFolderIds(updated)
         folder.copy(id = id)
     }
 
@@ -117,6 +121,9 @@ class WallpaperRepository(
             id,
             entries.map { (u, d) -> FolderImageEntity(folderId = id, imageUri = u, displayName = d) }
         )
+        val prefs = settingsStore.current()
+        val updated = prefs.activeFolderIds + id
+        settingsStore.setActiveFolderIds(updated)
         folder.copy(id = id)
     }
 
@@ -130,15 +137,51 @@ class WallpaperRepository(
     suspend fun deleteFolder(folder: FolderEntity) {
         folderDao.deleteImagesForFolder(folder.id)
         folderDao.delete(folder)
+        val prefs = settingsStore.current()
+        val remainingActive = prefs.activeFolderIds - folder.id
+        settingsStore.setActiveFolderIds(remainingActive)
         // Remove folder ID from any rules referencing it
         val allRules = ruleDao.getAll()
         allRules.forEach { rule ->
-            val ids = RuleEvaluator.parseFolderIds(rule.folderIdsCsv).filter { it != folder.id }
-            if (ids.size != RuleEvaluator.parseFolderIds(rule.folderIdsCsv).size) {
+            val oldIds = RuleEvaluator.parseFolderIds(rule.folderIdsCsv)
+            val ids = oldIds.filter { it != folder.id && it >= 0L }
+            if (ids.size != oldIds.size) {
                 ruleDao.update(rule.copy(folderIdsCsv = RuleEvaluator.encodeFolderIds(ids)))
             }
         }
+        // Clean folder ID from any location zone allow/block lists
+        val allZones = zoneDao.getAll()
+        allZones.forEach { zone ->
+            val oldBlocked = RuleEvaluator.parseFolderIds(zone.blockedFolderIdsCsv)
+            val oldAllowed = RuleEvaluator.parseFolderIds(zone.allowedFolderIdsCsv)
+            val newBlocked = oldBlocked.filter { it != folder.id }
+            val newAllowed = oldAllowed.filter { it != folder.id }
+            if (newBlocked.size != oldBlocked.size || newAllowed.size != oldAllowed.size) {
+                zoneDao.update(
+                    zone.copy(
+                        blockedFolderIdsCsv = RuleEvaluator.encodeFolderIds(newBlocked),
+                        allowedFolderIdsCsv = RuleEvaluator.encodeFolderIds(newAllowed)
+                    )
+                )
+            }
+        }
     }
+
+    suspend fun setActiveFolderIds(folderIds: Set<Long>) =
+        settingsStore.setActiveFolderIds(folderIds)
+
+    suspend fun toggleActiveFolder(folderId: Long) {
+        val current = settingsStore.current().activeFolderIds
+        val next = if (current.contains(folderId)) current - folderId else current + folderId
+        settingsStore.setActiveFolderIds(next)
+    }
+
+    fun observeImagesForFolders(folderIds: List<Long>): Flow<List<FolderImageEntity>> =
+        if (folderIds.isEmpty()) {
+            kotlinx.coroutines.flow.flowOf(emptyList())
+        } else {
+            folderDao.observeImagesForFolders(folderIds)
+        }
 
     suspend fun saveZone(zone: LocationZoneEntity): Long =
         if (zone.id == 0L) zoneDao.insert(zone) else { zoneDao.update(zone); zone.id }
@@ -199,6 +242,8 @@ class WallpaperRepository(
             uriString = uriString,
             filterParams = filterParams,
             target = target,
+            scaleMode = prefs.scaleMode,
+            sizeMode = prefs.sizeMode,
             autoTimeFilterEnabled = prefs.autoTimeFilterEnabled,
             nightDimEnabled = prefs.nightDimEnabled
         )
@@ -231,32 +276,41 @@ class WallpaperRepository(
         val rule = eval.matchingRule
 
         val candidatePool = mutableListOf<CandidateImage>()
-        val targetFolderIds = if (rule != null) {
-            RuleEvaluator.parseFolderIds(rule.folderIdsCsv)
+        val baseFolderIds: List<Long> = if (rule != null) {
+            RuleEvaluator.parseFolderIds(rule.folderIdsCsv).filter { it >= 0L }
+        } else if (prefs.activeFolderIds.isNotEmpty()) {
+            prefs.activeFolderIds.toList()
         } else {
-            // Fall back to all connected folders + builtin showcase if no rule is active
-            folderDao.getAll().map { it.id } + BuiltinGallery.BUILTIN_FOLDER_ID
+            folderDao.getAll().map { it.id }
         }
 
-        val realFolderIds = targetFolderIds.filter { it != BuiltinGallery.BUILTIN_FOLDER_ID }
-        if (realFolderIds.isNotEmpty()) {
-            folderDao.getImagesForFolders(realFolderIds).forEach {
-                candidatePool.add(CandidateImage(it.imageUri, it.displayName))
+        // Apply active location zone folder allow/block permissions
+        val zone = eval.activeZone
+        val targetFolderIds = if (zone != null) {
+            val blocked = RuleEvaluator.parseFolderIds(zone.blockedFolderIdsCsv).toSet()
+            val allowed = RuleEvaluator.parseFolderIds(zone.allowedFolderIdsCsv).toSet()
+            baseFolderIds.filter { folderId ->
+                val notBlocked = !blocked.contains(folderId)
+                val isAllowed = !zone.restrictToAllowed || allowed.contains(folderId)
+                notBlocked && isAllowed
             }
+        } else {
+            baseFolderIds
         }
-        if (targetFolderIds.contains(BuiltinGallery.BUILTIN_FOLDER_ID)) {
-            BuiltinGallery.items.forEach {
-                candidatePool.add(
-                    CandidateImage(
-                        uri = BuiltinGallery.drawableUri(context.packageName, it.drawableRes),
-                        title = it.title
-                    )
-                )
+
+        if (targetFolderIds.isNotEmpty()) {
+            folderDao.getImagesForFolders(targetFolderIds).forEach {
+                candidatePool.add(CandidateImage(it.imageUri, it.displayName))
             }
         }
 
         if (candidatePool.isEmpty()) {
-            throw IllegalStateException("No hay imágenes en las carpetas asignadas")
+            val msg = if (zone != null && baseFolderIds.isNotEmpty()) {
+                "Las carpetas seleccionadas están bloqueadas en \"${zone.name}\""
+            } else {
+                "Selecciona una o más carpetas con imágenes en la pestaña Carpetas"
+            }
+            throw IllegalStateException(msg)
         }
 
         val filteredPool = if (prefs.avoidRepeatLast && candidatePool.size > 1 && prefs.lastAppliedUri != null) {
@@ -281,25 +335,59 @@ class WallpaperRepository(
             title = chosen.title,
             filterParams = FilterParams(preset = preset),
             target = target,
-            ruleName = rule?.name ?: "Cambio automático",
-            zoneName = eval.activeZone?.name
+            ruleName = rule?.name ?: "Carpetas activas",
+            zoneName = zone?.name
         )
         applyResult.getOrThrow()
         chosen.title
     }
 
-    suspend fun applyRandomFromFolder(folderId: Long): Result<String> = runCatching {
-        val pool = if (folderId == BuiltinGallery.BUILTIN_FOLDER_ID) {
-            BuiltinGallery.items.map {
-                CandidateImage(
-                    uri = BuiltinGallery.drawableUri(context.packageName, it.drawableRes),
-                    title = it.title
-                )
+    suspend fun applyRandomFromActiveSelection(): Result<String> = runCatching {
+        val prefs = settingsStore.current()
+        val eval = evaluateCurrentRule()
+        val zone = eval.activeZone
+        val allFolders = folderDao.getAll().map { it.id }
+        val baseIds = prefs.activeFolderIds.filter { allFolders.contains(it) }
+        if (baseIds.isEmpty()) {
+            throw IllegalStateException("Selecciona al menos una carpeta")
+        }
+        val allowedIds = if (zone != null) {
+            val blocked = RuleEvaluator.parseFolderIds(zone.blockedFolderIdsCsv).toSet()
+            val allowed = RuleEvaluator.parseFolderIds(zone.allowedFolderIdsCsv).toSet()
+            baseIds.filter { id ->
+                !blocked.contains(id) && (!zone.restrictToAllowed || allowed.contains(id))
             }
         } else {
-            folderDao.getImagesForFolders(listOf(folderId)).map {
-                CandidateImage(it.imageUri, it.displayName)
-            }
+            baseIds
+        }
+        if (allowedIds.isEmpty()) {
+            throw IllegalStateException("Ninguna carpeta seleccionada está permitida en \"${zone?.name}\"")
+        }
+        val pool = folderDao.getImagesForFolders(allowedIds).map {
+            CandidateImage(it.imageUri, it.displayName)
+        }
+        if (pool.isEmpty()) {
+            throw IllegalStateException("Las carpetas seleccionadas no tienen imágenes")
+        }
+        val chosen = if (prefs.avoidRepeatLast && pool.size > 1 && prefs.lastAppliedUri != null) {
+            pool.filter { it.uri != prefs.lastAppliedUri }.ifEmpty { pool }.random()
+        } else {
+            pool.random()
+        }
+        applyManualWallpaper(
+            uriString = chosen.uri,
+            title = chosen.title,
+            filterParams = FilterParams(preset = WallpaperFilterPreset.AUTO_SMART),
+            target = WallpaperTarget.BOTH,
+            ruleName = if (allowedIds.size > 1) "Selección (${allowedIds.size} carpetas)" else "Carpeta activa",
+            zoneName = zone?.name
+        ).getOrThrow()
+        chosen.title
+    }
+
+    suspend fun applyRandomFromFolder(folderId: Long): Result<String> = runCatching {
+        val pool = folderDao.getImagesForFolders(listOf(folderId)).map {
+            CandidateImage(it.imageUri, it.displayName)
         }
         if (pool.isEmpty()) throw IllegalStateException("Esta carpeta no tiene imágenes")
         val prefs = settingsStore.current()
@@ -334,5 +422,7 @@ class WallpaperRepository(
     suspend fun setAutoTimeFilter(enabled: Boolean) = settingsStore.setAutoTimeFilter(enabled)
     suspend fun setNightDim(enabled: Boolean) = settingsStore.setNightDim(enabled)
     suspend fun setThemeMode(mode: ThemeMode) = settingsStore.setThemeMode(mode)
+    suspend fun setScaleMode(mode: WallpaperScaleMode) = settingsStore.setScaleMode(mode)
+    suspend fun setSizeMode(mode: WallpaperSizeMode) = settingsStore.setSizeMode(mode)
     suspend fun clearHistory() = historyDao.clearAll()
 }

@@ -17,6 +17,8 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Block
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.MyLocation
@@ -31,6 +33,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -50,7 +54,6 @@ import androidx.compose.ui.unit.dp
 import com.example.data.local.FolderEntity
 import com.example.data.local.LocationZoneEntity
 import com.example.data.local.WallpaperRuleEntity
-import com.example.data.model.BuiltinGallery
 import com.example.data.model.TimeSlotPreset
 import com.example.data.model.WallpaperFilterPreset
 import com.example.data.model.WallpaperTarget
@@ -63,6 +66,7 @@ import java.util.Locale
 @Composable
 fun LocationZoneEditorSheet(
     initialZone: LocationZoneEntity?,
+    folders: List<FolderEntity>,
     hasLocationPermission: Boolean,
     isRefreshingLocation: Boolean,
     lastLat: Double?,
@@ -85,6 +89,11 @@ fun LocationZoneEditorSheet(
         )
     }
     var radius by remember { mutableFloatStateOf(initialZone?.radiusMeters ?: 250f) }
+    var blockedFolderIds by remember {
+        mutableStateOf(
+            initialZone?.let { RuleEvaluator.parseFolderIds(it.blockedFolderIdsCsv).toSet() } ?: emptySet()
+        )
+    }
 
     androidx.compose.runtime.LaunchedEffect(lastLat, lastLng) {
         if (latText.isBlank() && lastLat != null) {
@@ -217,6 +226,118 @@ fun LocationZoneEditorSheet(
                 )
             }
 
+            // Per-location folder permissions (Allow / Block)
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Carpetas permitidas aquí",
+                            style = MaterialTheme.typography.labelLarge
+                        )
+                        Text(
+                            text = "Activa o desactiva qué carpetas se pueden mostrar estando en esta ubicación.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    if (folders.isNotEmpty()) {
+                        val allBlocked = blockedFolderIds.size >= folders.size
+                        TextButton(
+                            onClick = {
+                                blockedFolderIds = if (allBlocked) {
+                                    emptySet()
+                                } else {
+                                    folders.map { it.id }.toSet()
+                                }
+                            },
+                            modifier = Modifier.testTag("zone_toggle_all_folders_button")
+                        ) {
+                            Text(if (allBlocked) "Permitir todas" else "Bloquear todas")
+                        }
+                    }
+                }
+
+                if (folders.isEmpty()) {
+                    Text(
+                        text = "Añade carpetas en la pestaña «Carpetas» para controlar cuáles se permiten en esta ubicación.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                } else {
+                    folders.forEach { folder ->
+                        val isAllowed = !blockedFolderIds.contains(folder.id)
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = if (isAllowed) {
+                                MaterialTheme.colorScheme.surfaceContainerLow
+                            } else {
+                                MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.28f)
+                            }
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(
+                                    modifier = Modifier.weight(1f),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = if (isAllowed) Icons.Rounded.CheckCircle else Icons.Rounded.Block,
+                                        contentDescription = null,
+                                        tint = if (isAllowed) {
+                                            MaterialTheme.colorScheme.primary
+                                        } else {
+                                            MaterialTheme.colorScheme.error
+                                        },
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(10.dp))
+                                    Column {
+                                        Text(
+                                            text = folder.name,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                        Text(
+                                            text = if (isAllowed) {
+                                                "Permitida · ${folder.imageCount} fotos"
+                                            } else {
+                                                "Bloqueada en esta ubicación"
+                                            },
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (isAllowed) {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            } else {
+                                                MaterialTheme.colorScheme.error
+                                            }
+                                        )
+                                    }
+                                }
+                                Switch(
+                                    checked = isAllowed,
+                                    onCheckedChange = { allowed ->
+                                        blockedFolderIds = if (allowed) {
+                                            blockedFolderIds - folder.id
+                                        } else {
+                                            blockedFolderIds + folder.id
+                                        }
+                                    },
+                                    modifier = Modifier.testTag("zone_folder_switch_${folder.id}")
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -242,7 +363,10 @@ fun LocationZoneEditorSheet(
                                 latitude = parsedLat ?: 0.0,
                                 longitude = parsedLng ?: 0.0,
                                 radiusMeters = radius,
-                                iconType = iconType.id
+                                iconType = iconType.id,
+                                blockedFolderIdsCsv = RuleEvaluator.encodeFolderIds(blockedFolderIds),
+                                allowedFolderIdsCsv = "",
+                                restrictToAllowed = false
                             )
                         )
                     },
@@ -261,6 +385,7 @@ fun LocationZoneEditorSheet(
 fun RuleEditorSheet(
     initialRule: WallpaperRuleEntity?,
     folders: List<FolderEntity>,
+    activeFolderId: Long?,
     zones: List<LocationZoneEntity>,
     onSave: (WallpaperRuleEntity) -> Unit,
     onDismiss: () -> Unit
@@ -269,9 +394,11 @@ fun RuleEditorSheet(
     var selectedFolderIds by remember {
         mutableStateOf(
             if (initialRule != null) {
-                RuleEvaluator.parseFolderIds(initialRule.folderIdsCsv).toSet()
+                RuleEvaluator.parseFolderIds(initialRule.folderIdsCsv).filter { it >= 0L }.toSet()
             } else {
-                setOf(BuiltinGallery.BUILTIN_FOLDER_ID)
+                val defaultId = activeFolderId?.takeIf { id -> folders.any { it.id == id } }
+                    ?: folders.firstOrNull()?.id
+                if (defaultId != null) setOf(defaultId) else emptySet()
             }
         )
     }
@@ -370,37 +497,32 @@ fun RuleEditorSheet(
                     text = "Carpetas fuente (${selectedFolderIds.size})",
                     style = MaterialTheme.typography.labelLarge
                 )
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    val builtinSelected = selectedFolderIds.contains(BuiltinGallery.BUILTIN_FOLDER_ID)
-                    FilterChip(
-                        selected = builtinSelected,
-                        onClick = {
-                            selectedFolderIds = if (builtinSelected) {
-                                selectedFolderIds - BuiltinGallery.BUILTIN_FOLDER_ID
-                            } else {
-                                selectedFolderIds + BuiltinGallery.BUILTIN_FOLDER_ID
-                            }
-                        },
-                        label = { Text("Galería integrada") },
-                        leadingIcon = { Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                if (folders.isEmpty()) {
+                    Text(
+                        text = "Primero añade al menos una carpeta en la pestaña «Carpetas» para asignarla a esta regla.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
                     )
-                    folders.forEach { folder ->
-                        val isSel = selectedFolderIds.contains(folder.id)
-                        FilterChip(
-                            selected = isSel,
-                            onClick = {
-                                selectedFolderIds = if (isSel) {
-                                    selectedFolderIds - folder.id
-                                } else {
-                                    selectedFolderIds + folder.id
-                                }
-                            },
-                            label = { Text("${folder.name} (${folder.imageCount})") },
-                            leadingIcon = { Icon(Icons.Rounded.Folder, contentDescription = null, modifier = Modifier.size(16.dp)) }
-                        )
+                } else {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        folders.forEach { folder ->
+                            val isSel = selectedFolderIds.contains(folder.id)
+                            FilterChip(
+                                selected = isSel,
+                                onClick = {
+                                    selectedFolderIds = if (isSel) {
+                                        selectedFolderIds - folder.id
+                                    } else {
+                                        selectedFolderIds + folder.id
+                                    }
+                                },
+                                label = { Text("${folder.name} (${folder.imageCount})") },
+                                leadingIcon = { Icon(Icons.Rounded.Folder, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                            )
+                        }
                     }
                 }
             }

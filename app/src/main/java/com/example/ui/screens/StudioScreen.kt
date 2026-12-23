@@ -31,13 +31,17 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AspectRatio
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Compare
+import androidx.compose.material.icons.rounded.Crop
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.OpenInFull
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Smartphone
@@ -68,20 +72,22 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.example.data.model.BuiltinGallery
+import coil.compose.AsyncImage
+import com.example.data.local.FolderImageEntity
 import com.example.data.model.FilterParams
 import com.example.data.model.TimeOfDayPhase
 import com.example.data.model.WallpaperFilterPreset
+import com.example.data.model.WallpaperScaleMode
 import com.example.data.model.WallpaperTarget
 import com.example.ui.AppDataUiState
 import com.example.ui.StudioUiState
+import com.example.ui.components.EmptyStudioCard
 import com.example.ui.components.LumaBrandMark
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.StatusPill
@@ -95,18 +101,20 @@ import java.util.Locale
 fun StudioScreen(
     studioState: StudioUiState,
     appState: AppDataUiState,
+    activeFolderImages: List<FolderImageEntity>,
     onGalleryImagePicked: (android.net.Uri) -> Unit,
-    onSelectBuiltin: (String, String, WallpaperFilterPreset) -> Unit,
+    onSelectFolderImage: (String, String) -> Unit,
+    onNavigateToFolders: () -> Unit,
     onSelectPreset: (WallpaperFilterPreset) -> Unit,
     onUpdateParams: ((FilterParams) -> FilterParams) -> Unit,
     onResetAdjustments: () -> Unit,
     onSetTarget: (WallpaperTarget) -> Unit,
+    onSetScaleMode: (WallpaperScaleMode) -> Unit,
     onSetLockPreview: (Boolean) -> Unit,
     onSetCompareOriginal: (Boolean) -> Unit,
     onApplyWallpaper: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val context = LocalContext.current
     var showFineAdjustments by remember { mutableStateOf(false) }
 
     val pickerLauncher = rememberLauncherForActivityResult(
@@ -115,6 +123,10 @@ fun StudioScreen(
         if (uri != null) {
             onGalleryImagePicked(uri)
         }
+    }
+
+    val selectedFolders = remember(appState.folders, appState.settings.activeFolderIds) {
+        appState.folders.filter { appState.settings.activeFolderIds.contains(it.id) }
     }
 
     val currentPhase = appState.activeEvaluation?.timePhase ?: TimeOfDayPhase.current()
@@ -161,7 +173,10 @@ fun StudioScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         LumaBrandMark()
                         Spacer(modifier = Modifier.width(12.dp))
                         Column {
@@ -171,7 +186,13 @@ fun StudioScreen(
                                 color = MaterialTheme.colorScheme.onBackground
                             )
                             Text(
-                                text = studioState.selectedTitle.ifBlank { "Estudio de filtros" },
+                                text = studioState.selectedTitle.ifBlank {
+                                    when (selectedFolders.size) {
+                                        0 -> "Selecciona una imagen o carpeta"
+                                        1 -> selectedFolders.first().name
+                                        else -> "${selectedFolders.size} carpetas seleccionadas"
+                                    }
+                                },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
@@ -203,14 +224,20 @@ fun StudioScreen(
             item {
                 PhoneWallpaperPreviewCard(
                     studioState = studioState,
+                    scaleMode = appState.settings.scaleMode,
                     timeText = nowTimeText,
                     dateText = dateText,
+                    onPickGallery = {
+                        pickerLauncher.launch(
+                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                        )
+                    },
                     onToggleLockPreview = { onSetLockPreview(!studioState.showLockPreview) },
                     onToggleCompare = { onSetCompareOriginal(!studioState.compareOriginal) }
                 )
             }
 
-            // Target selector & primary actions
+            // Target selector, scale mode & primary actions
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(
@@ -243,6 +270,40 @@ fun StudioScreen(
                                 modifier = Modifier
                                     .weight(1f)
                                     .testTag("target_chip_${target.id}")
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        WallpaperScaleMode.entries.forEach { mode ->
+                            val selected = appState.settings.scaleMode == mode
+                            val icon = when (mode) {
+                                WallpaperScaleMode.FILL -> Icons.Rounded.Crop
+                                WallpaperScaleMode.FIT -> Icons.Rounded.AspectRatio
+                                WallpaperScaleMode.STRETCH -> Icons.Rounded.OpenInFull
+                            }
+                            FilterChip(
+                                selected = selected,
+                                onClick = { onSetScaleMode(mode) },
+                                label = {
+                                    Text(
+                                        text = mode.label,
+                                        maxLines = 1
+                                    )
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = icon,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("studio_scale_chip_${mode.id}")
                             )
                         }
                     }
@@ -315,7 +376,9 @@ fun StudioScreen(
                         title = "Filtros automáticos",
                         subtitle = studioState.filterParams.preset.shortDesc,
                         trailing = {
-                            if (studioState.filterParams.preset == WallpaperFilterPreset.AUTO_SMART) {
+                            if (studioState.filterParams.preset == WallpaperFilterPreset.AUTO_SMART &&
+                                studioState.rawPreviewBitmap != null
+                            ) {
                                 StatusPill(
                                     text = "Luz ${Math.round(studioState.avgLuminance * 100)}%",
                                     icon = Icons.Rounded.AutoAwesome,
@@ -458,73 +521,99 @@ fun StudioScreen(
                 }
             }
 
-            // Built-in showcase wallpapers carousel
+            // Active folder images strip (replaces removed sample gallery)
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     SectionHeader(
-                        title = "Galería integrada",
-                        subtitle = "Fondos listos para probar filtros y reglas"
-                    )
-                    LazyRow(
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        contentPadding = PaddingValues(end = 8.dp)
-                    ) {
-                        items(BuiltinGallery.items, key = { it.id }) { item ->
-                            val itemUri = BuiltinGallery.drawableUri(context.packageName, item.drawableRes)
-                            val isSelected = studioState.selectedUri == itemUri
-                            Surface(
-                                modifier = Modifier
-                                    .width(116.dp)
-                                    .aspectRatio(0.62f)
-                                    .clip(RoundedCornerShape(18.dp))
-                                    .border(
-                                        width = if (isSelected) 2.dp else 1.dp,
-                                        color = if (isSelected) {
-                                            MaterialTheme.colorScheme.primary
-                                        } else {
-                                            MaterialTheme.colorScheme.outlineVariant
-                                        },
-                                        shape = RoundedCornerShape(18.dp)
-                                    )
-                                    .clickable {
-                                        onSelectBuiltin(itemUri, item.title, item.suggestedFilter)
-                                    }
-                                    .testTag("showcase_item_${item.id}"),
-                                shape = RoundedCornerShape(18.dp)
+                        title = when (selectedFolders.size) {
+                            0 -> "Carpetas seleccionadas"
+                            1 -> selectedFolders.first().name
+                            else -> "Selección (${selectedFolders.size} carpetas)"
+                        },
+                        subtitle = if (selectedFolders.isNotEmpty()) {
+                            "${activeFolderImages.size} foto${if (activeFolderImages.size == 1) "" else "s"} disponible${if (activeFolderImages.size == 1) "" else "s"} en esta ubicación"
+                        } else {
+                            "Marca una o varias carpetas en la sección «Carpetas»"
+                        },
+                        trailing = {
+                            TextButton(
+                                onClick = onNavigateToFolders,
+                                modifier = Modifier.testTag("studio_manage_folders_button")
                             ) {
-                                Box(modifier = Modifier.fillMaxSize()) {
-                                    Image(
-                                        painter = painterResource(id = item.drawableRes),
-                                        contentDescription = item.title,
-                                        contentScale = ContentScale.Crop,
-                                        modifier = Modifier.fillMaxSize()
-                                    )
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .align(Alignment.BottomCenter)
-                                            .background(
-                                                Brush.verticalGradient(
-                                                    listOf(Color.Transparent, Color.Black.copy(alpha = 0.78f))
+                                Icon(Icons.Rounded.Folder, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Carpetas")
+                            }
+                        }
+                    )
+
+                    if (activeFolderImages.isEmpty()) {
+                        EmptyStudioCard(
+                            icon = Icons.Rounded.Folder,
+                            title = "No hay imágenes en la carpeta activa",
+                            message = "Conecta o selecciona una carpeta en la sección «Carpetas» para que sus fotos aparezcan aquí y roten como fondo.",
+                            action = {
+                                FilledTonalButton(
+                                    onClick = onNavigateToFolders,
+                                    modifier = Modifier.testTag("studio_go_folders_button")
+                                ) {
+                                    Icon(Icons.Rounded.Folder, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Ir a Carpetas")
+                                }
+                            }
+                        )
+                    } else {
+                        LazyRow(
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            contentPadding = PaddingValues(end = 8.dp)
+                        ) {
+                            items(activeFolderImages, key = { it.id }) { img ->
+                                val isSelected = studioState.selectedUri == img.imageUri
+                                Surface(
+                                    modifier = Modifier
+                                        .width(116.dp)
+                                        .aspectRatio(0.62f)
+                                        .clip(RoundedCornerShape(18.dp))
+                                        .border(
+                                            width = if (isSelected) 2.dp else 1.dp,
+                                            color = if (isSelected) {
+                                                MaterialTheme.colorScheme.primary
+                                            } else {
+                                                MaterialTheme.colorScheme.outlineVariant
+                                            },
+                                            shape = RoundedCornerShape(18.dp)
+                                        )
+                                        .clickable {
+                                            onSelectFolderImage(img.imageUri, img.displayName)
+                                        }
+                                        .testTag("active_folder_img_${img.id}"),
+                                    shape = RoundedCornerShape(18.dp)
+                                ) {
+                                    Box(modifier = Modifier.fillMaxSize()) {
+                                        AsyncImage(
+                                            model = img.imageUri,
+                                            contentDescription = img.displayName,
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .align(Alignment.BottomCenter)
+                                                .background(
+                                                    Brush.verticalGradient(
+                                                        listOf(Color.Transparent, Color.Black.copy(alpha = 0.72f))
+                                                    )
                                                 )
-                                            )
-                                            .padding(8.dp)
-                                    ) {
-                                        Column {
+                                                .padding(8.dp)
+                                        ) {
                                             Text(
-                                                text = item.title,
+                                                text = img.displayName,
                                                 style = MaterialTheme.typography.labelSmall,
                                                 color = Color.White,
-                                                fontWeight = FontWeight.SemiBold,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis
-                                            )
-                                            Text(
-                                                text = item.suggestedPhase.label,
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = Color.White.copy(alpha = 0.75f),
-                                                fontSize = 10.sp,
-                                                maxLines = 1
                                             )
                                         }
                                     }
@@ -541,8 +630,10 @@ fun StudioScreen(
 @Composable
 private fun PhoneWallpaperPreviewCard(
     studioState: StudioUiState,
+    scaleMode: WallpaperScaleMode,
     timeText: String,
     dateText: String,
+    onPickGallery: () -> Unit,
     onToggleLockPreview: () -> Unit,
     onToggleCompare: () -> Unit
 ) {
@@ -550,6 +641,11 @@ private fun PhoneWallpaperPreviewCard(
         studioState.rawPreviewBitmap
     } else {
         studioState.filteredPreviewBitmap ?: studioState.rawPreviewBitmap
+    }
+    val previewContentScale = when (scaleMode) {
+        WallpaperScaleMode.FILL -> ContentScale.Crop
+        WallpaperScaleMode.FIT -> ContentScale.Fit
+        WallpaperScaleMode.STRETCH -> ContentScale.FillBounds
     }
 
     Surface(
@@ -564,7 +660,6 @@ private fun PhoneWallpaperPreviewCard(
                 .padding(vertical = 16.dp, horizontal = 20.dp),
             contentAlignment = Alignment.Center
         ) {
-            // Subtle glow halo behind phone frame
             Box(
                 modifier = Modifier
                     .width(236.dp)
@@ -580,7 +675,6 @@ private fun PhoneWallpaperPreviewCard(
                     )
             )
 
-            // Phone mockup frame
             Box(
                 modifier = Modifier
                     .width(214.dp)
@@ -604,168 +698,171 @@ private fun PhoneWallpaperPreviewCard(
                     Image(
                         bitmap = shownBitmap.asImageBitmap(),
                         contentDescription = "Vista previa del fondo de pantalla",
-                        contentScale = ContentScale.Crop,
+                        contentScale = previewContentScale,
                         modifier = Modifier.fillMaxSize()
                     )
                 } else {
-                    Box(
+                    Column(
                         modifier = Modifier
                             .fillMaxSize()
-                            .background(MaterialTheme.colorScheme.surfaceContainerHighest),
-                        contentAlignment = Alignment.Center
+                            .background(MaterialTheme.colorScheme.surfaceContainer)
+                            .clickable(onClick = onPickGallery)
+                            .padding(20.dp),
+                        verticalArrangement = Arrangement.Center,
+                        horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(28.dp),
-                            color = MaterialTheme.colorScheme.primary
+                        Box(
+                            modifier = Modifier
+                                .size(52.dp)
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(MaterialTheme.colorScheme.primaryContainer),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.PhotoLibrary,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.size(26.dp)
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Text(
+                            text = "Sin imagen",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            textAlign = TextAlign.Center
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "Toca para elegir de tu galería o selecciona una carpeta",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center
                         )
                     }
                 }
 
-                // Subtle top scrim so clock stays legible
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(140.dp)
-                        .background(
-                            Brush.verticalGradient(
-                                listOf(Color.Black.copy(alpha = 0.36f), Color.Transparent)
-                            )
-                        )
-                )
-
-                // Camera punch hole
-                Box(
-                    modifier = Modifier
-                        .padding(top = 10.dp)
-                        .size(10.dp)
-                        .clip(CircleShape)
-                        .background(Color.Black.copy(alpha = 0.85f))
-                        .align(Alignment.TopCenter)
-                )
-
-                if (studioState.showLockPreview) {
-                    // Lockscreen mockup overlay
-                    Column(
-                        modifier = Modifier
-                            .align(Alignment.TopCenter)
-                            .padding(top = 42.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        Text(
-                            text = dateText,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = Color.White.copy(alpha = 0.9f)
-                        )
-                        Text(
-                            text = timeText,
-                            style = MaterialTheme.typography.displaySmall.copy(
-                                fontSize = 48.sp,
-                                lineHeight = 52.sp,
-                                fontWeight = FontWeight.SemiBold
-                            ),
-                            color = Color.White
-                        )
-                    }
-                    Row(
+                if (shownBitmap != null) {
+                    Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .align(Alignment.BottomCenter)
-                            .padding(horizontal = 20.dp, vertical = 18.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(30.dp)
-                                .clip(CircleShape)
-                                .background(Color.Black.copy(alpha = 0.42f))
-                        )
-                        Box(
-                            modifier = Modifier
-                                .size(30.dp)
-                                .clip(CircleShape)
-                                .background(Color.Black.copy(alpha = 0.42f))
-                        )
-                    }
-                } else {
-                    // Homescreen mockup overlay with app icon silhouettes
-                    Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(horizontal = 16.dp, vertical = 34.dp),
-                        verticalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Column {
-                            Text(
-                                text = timeText,
-                                style = MaterialTheme.typography.headlineSmall,
-                                color = Color.White.copy(alpha = 0.95f)
+                            .height(140.dp)
+                            .background(
+                                Brush.verticalGradient(
+                                    listOf(Color.Black.copy(alpha = 0.36f), Color.Transparent)
+                                )
                             )
+                    )
+
+                    Box(
+                        modifier = Modifier
+                            .padding(top = 10.dp)
+                            .size(10.dp)
+                            .clip(CircleShape)
+                            .background(Color.Black.copy(alpha = 0.85f))
+                            .align(Alignment.TopCenter)
+                    )
+
+                    if (studioState.showLockPreview) {
+                        Column(
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .padding(top = 42.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
                             Text(
                                 text = dateText,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = Color.White.copy(alpha = 0.78f)
+                                style = MaterialTheme.typography.labelMedium,
+                                color = Color.White.copy(alpha = 0.9f)
+                            )
+                            Text(
+                                text = timeText,
+                                style = MaterialTheme.typography.displaySmall.copy(
+                                    fontSize = 48.sp,
+                                    lineHeight = 52.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                ),
+                                color = Color.White
                             )
                         }
+                    } else {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(horizontal = 16.dp, vertical = 34.dp),
+                            verticalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column {
+                                Text(
+                                    text = timeText,
+                                    style = MaterialTheme.typography.headlineSmall,
+                                    color = Color.White.copy(alpha = 0.95f)
+                                )
+                                Text(
+                                    text = dateText,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color.White.copy(alpha = 0.78f)
+                                )
+                            }
 
-                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            repeat(2) { rowIdx ->
+                            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                repeat(2) { rowIdx ->
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        repeat(4) { colIdx ->
+                                            val tint = if ((rowIdx + colIdx) % 3 == 0) {
+                                                MaterialTheme.colorScheme.primary.copy(alpha = 0.72f)
+                                            } else {
+                                                Color.White.copy(alpha = 0.28f)
+                                            }
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(30.dp)
+                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .background(tint)
+                                            )
+                                        }
+                                    }
+                                }
+                                Spacer(modifier = Modifier.height(6.dp))
                                 Row(
-                                    modifier = Modifier.fillMaxWidth(),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(16.dp))
+                                        .background(Color.Black.copy(alpha = 0.32f))
+                                        .padding(horizontal = 10.dp, vertical = 8.dp),
                                     horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
-                                    repeat(4) { colIdx ->
-                                        val tint = if ((rowIdx + colIdx) % 3 == 0) {
-                                            MaterialTheme.colorScheme.primary.copy(alpha = 0.72f)
-                                        } else {
-                                            Color.White.copy(alpha = 0.28f)
-                                        }
+                                    repeat(4) {
                                         Box(
                                             modifier = Modifier
-                                                .size(30.dp)
-                                                .clip(RoundedCornerShape(10.dp))
-                                                .background(tint)
+                                                .size(26.dp)
+                                                .clip(CircleShape)
+                                                .background(Color.White.copy(alpha = 0.38f))
                                         )
                                     }
                                 }
                             }
-                            Spacer(modifier = Modifier.height(6.dp))
-                            // Dock bar
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(16.dp))
-                                    .background(Color.Black.copy(alpha = 0.32f))
-                                    .padding(horizontal = 10.dp, vertical = 8.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                repeat(4) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(26.dp)
-                                            .clip(CircleShape)
-                                            .background(Color.White.copy(alpha = 0.38f))
-                                    )
-                                }
-                            }
                         }
                     }
-                }
 
-                // Compare pill indicator inside frame when viewing original
-                if (studioState.compareOriginal) {
-                    Surface(
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(top = 12.dp, end = 10.dp),
-                        color = Color.Black.copy(alpha = 0.65f),
-                        shape = CircleShape
-                    ) {
-                        Text(
-                            text = "Original",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = Color.White,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                        )
+                    if (studioState.compareOriginal) {
+                        Surface(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(top = 12.dp, end = 10.dp),
+                            color = Color.Black.copy(alpha = 0.65f),
+                            shape = CircleShape
+                        ) {
+                            Text(
+                                text = "Original",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.White,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                            )
+                        }
                     }
                 }
 
@@ -784,10 +881,8 @@ private fun PhoneWallpaperPreviewCard(
                 }
             }
 
-            // Right-edge floating preview controls (48dp touch targets)
             Column(
-                modifier = Modifier
-                    .align(Alignment.CenterEnd),
+                modifier = Modifier.align(Alignment.CenterEnd),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Surface(
@@ -891,8 +986,7 @@ private fun FilterPresetCard(
         border = BorderStroke(if (selected) 1.5.dp else 1.dp, borderColor)
     ) {
         Row(
-            modifier = Modifier
-                .padding(horizontal = 12.dp, vertical = 12.dp),
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Box(

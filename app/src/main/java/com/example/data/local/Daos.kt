@@ -32,6 +32,9 @@ interface FolderDao {
     @Query("SELECT * FROM folder_images WHERE folderId = :folderId ORDER BY id ASC")
     fun observeImagesForFolder(folderId: Long): Flow<List<FolderImageEntity>>
 
+    @Query("SELECT * FROM folder_images WHERE folderId IN (:folderIds) ORDER BY folderId ASC, id ASC")
+    fun observeImagesForFolders(folderIds: List<Long>): Flow<List<FolderImageEntity>>
+
     @Query("SELECT * FROM folder_images WHERE folderId IN (:folderIds)")
     suspend fun getImagesForFolders(folderIds: List<Long>): List<FolderImageEntity>
 

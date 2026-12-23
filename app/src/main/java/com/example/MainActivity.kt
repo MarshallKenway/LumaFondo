@@ -117,6 +117,7 @@ private fun LumaFondoRoot(viewModel: LumaFondoViewModel) {
     val snackbarHostState = remember { SnackbarHostState() }
     val studioState by viewModel.studioState.collectAsStateWithLifecycle()
     val appState by viewModel.appState.collectAsStateWithLifecycle()
+    val activeFolderImages by viewModel.activeFolderImages.collectAsStateWithLifecycle()
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route ?: ROUTE_STUDIO
 
@@ -207,14 +208,17 @@ private fun LumaFondoRoot(viewModel: LumaFondoViewModel) {
                         StudioScreen(
                             studioState = studioState,
                             appState = appState,
+                            activeFolderImages = activeFolderImages,
                             onGalleryImagePicked = viewModel::selectGalleryUri,
-                            onSelectBuiltin = { uri, title, preset ->
-                                viewModel.selectImage(uri, title, preset)
+                            onSelectFolderImage = { uri, title ->
+                                viewModel.selectImage(uri, title, null)
                             },
+                            onNavigateToFolders = { navigateTo(ROUTE_FOLDERS) },
                             onSelectPreset = viewModel::selectPreset,
                             onUpdateParams = viewModel::updateFilterParams,
                             onResetAdjustments = viewModel::resetAdjustments,
                             onSetTarget = viewModel::setTarget,
+                            onSetScaleMode = viewModel::setScaleMode,
                             onSetLockPreview = viewModel::setShowLockPreview,
                             onSetCompareOriginal = viewModel::setCompareOriginal,
                             onApplyWallpaper = viewModel::applyCurrentWallpaper
@@ -226,6 +230,10 @@ private fun LumaFondoRoot(viewModel: LumaFondoViewModel) {
                             observeFolderImages = viewModel::observeFolderImages,
                             onAddSafFolder = viewModel::addSafFolder,
                             onCreateCollection = viewModel::createCollection,
+                            onToggleActiveFolder = viewModel::toggleActiveFolder,
+                            onSelectAllFolders = viewModel::selectAllActiveFolders,
+                            onClearActiveFolders = viewModel::clearActiveFolders,
+                            onApplyRandomSelection = viewModel::applyRandomFromActiveSelection,
                             onRescanFolder = viewModel::rescanFolder,
                             onRenameFolder = viewModel::renameFolder,
                             onDeleteFolder = viewModel::deleteFolder,
@@ -261,6 +269,8 @@ private fun LumaFondoRoot(viewModel: LumaFondoViewModel) {
                             onSetAutoTimeFilter = viewModel::setAutoTimeFilter,
                             onSetNightDim = viewModel::setNightDim,
                             onSetThemeMode = viewModel::setThemeMode,
+                            onSetScaleMode = viewModel::setScaleMode,
+                            onSetSizeMode = viewModel::setSizeMode,
                             onReapplyHistory = viewModel::reapplyFromHistory,
                             onClearHistory = viewModel::clearHistory
                         )
